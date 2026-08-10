@@ -34,7 +34,9 @@ use crate::align::{AlignedHit, Alignment};
 use crate::backend::{self, Backend, BackendChoice};
 use crate::error::{Error, Result};
 use crate::hit::BestHit;
-use crate::inter::{self, Layout, LayoutChoice, Packed, PackedGroup, PackedGroups, SimdScratch};
+use crate::inter::{
+    self, GapCosts, Layout, LayoutChoice, Packed, PackedGroup, PackedGroups, SimdScratch,
+};
 use crate::kernel::{DpBuffers, align_core};
 use crate::mode::Mode;
 use crate::scoring::Scoring;
@@ -165,8 +167,7 @@ impl Database {
                 self.backend,
                 &group.packed,
                 self.mode,
-                self.scoring.gaps_del().open,
-                self.scoring.gaps_del().ext,
+                GapCosts::from_scoring(&self.scoring),
                 query,
                 &mut scratch.simd,
             );
@@ -226,7 +227,7 @@ impl Database {
         out.clear();
         out.resize(self.sequences.len(), placeholder);
 
-        let (go, ge) = (self.scoring.gaps_del().open, self.scoring.gaps_del().ext);
+        let gaps = GapCosts::from_scoring(&self.scoring);
         let tracks_end = self.search_type.tracks_end();
         let ends_fit_i16 =
             self.max_query_len <= i16::MAX as usize && self.max_target_len <= i16::MAX as usize;
@@ -242,8 +243,7 @@ impl Database {
                     self.backend,
                     &group.packed,
                     self.mode,
-                    go,
-                    ge,
+                    gaps,
                     query,
                     &mut scratch.simd,
                 );
@@ -281,8 +281,7 @@ impl Database {
                     self.backend,
                     &group.packed,
                     self.mode,
-                    go,
-                    ge,
+                    gaps,
                     query,
                     &mut scratch.simd,
                 );
@@ -311,14 +310,13 @@ impl Database {
     ) {
         out.clear();
         out.resize(self.sequences.len(), 0);
-        let (go, ge) = (self.scoring.gaps_del().open, self.scoring.gaps_del().ext);
+        let gaps = GapCosts::from_scoring(&self.scoring);
         for group in &groups.groups {
             inter::fill_scores(
                 self.backend,
                 &group.packed,
                 self.mode,
-                go,
-                ge,
+                gaps,
                 query,
                 &mut scratch.simd,
             );
@@ -378,8 +376,7 @@ impl Database {
                     self.backend,
                     packed,
                     self.mode,
-                    self.scoring.gaps_del().open,
-                    self.scoring.gaps_del().ext,
+                    GapCosts::from_scoring(&self.scoring),
                     query,
                     &mut scratch.simd,
                 );
@@ -418,8 +415,7 @@ impl Database {
                 self.backend,
                 packed,
                 self.mode,
-                self.scoring.gaps_del().open,
-                self.scoring.gaps_del().ext,
+                GapCosts::from_scoring(&self.scoring),
                 query,
                 &mut scratch.simd,
             );
@@ -496,8 +492,7 @@ impl Database {
                 self.backend,
                 packed,
                 self.mode,
-                self.scoring.gaps_del().open,
-                self.scoring.gaps_del().ext,
+                GapCosts::from_scoring(&self.scoring),
                 query,
                 &mut scratch.simd,
             );
@@ -1026,6 +1021,144 @@ mod tests {
             .max_query_len(16)
             .build()
             .unwrap()
+    }
+
+    /// SIMD backends available on this host (empty on a CPU/arch with none — then the differential
+    /// proptest below is skipped rather than vacuously passing).
+    fn available_simd_backends() -> Vec<Backend> {
+        [Backend::Sse41, Backend::Avx2, Backend::Neon]
+            .into_iter()
+            .filter(|b| b.is_available())
+            .collect()
+    }
+
+    /// Build a database with `backend` forced, or `None` if that backend is ineligible for it.
+    fn build_forced(
+        seqs: &[Vec<u8>],
+        scoring: &Scoring,
+        mode: Mode,
+        st: SearchType,
+        backend: Backend,
+        mql: usize,
+    ) -> Option<Database> {
+        Database::builder()
+            .sequences(seqs)
+            .scoring(scoring.clone())
+            .mode(mode)
+            .search_type(st)
+            .max_query_len(mql)
+            .backend(BackendChoice::Force(backend))
+            .build()
+            .ok()
+    }
+
+    #[test]
+    fn simd_scan_honours_asymmetric_gaps() {
+        // The scalar oracle's INTERIOR discriminator (see kernel::tests): q=[0,1,0] vs t=[0,0] takes
+        // an interior INSERTION (score -1, ins.open 3); the transpose q=[0,0] vs t=[0,1,0] takes an
+        // interior DELETION (-3, del.open 5). These sit between matched bases, so they drive the
+        // interior E/F recurrence the SIMD kernel implements — a leading/trailing gap would only hit
+        // the borders. A backend that transposed del/ins (or ignored one pair) diverges. We force
+        // each available SIMD backend and require the asymmetric oracle's exact value, asserting a
+        // SIMD backend actually ran so the check can never be vacuously skipped.
+        let scoring = Scoring::new_asymmetric(2, vec![1, -10, -10, 1], 5, 1, 3, 1).unwrap();
+        let cases = [
+            (vec![0u8, 1, 0], vec![vec![0u8, 0]], -1), // interior insertion (F ← ins)
+            (vec![0u8, 0], vec![vec![0u8, 1, 0]], -3), // interior deletion  (E ← del)
+        ];
+        let simd = available_simd_backends();
+        for (q, seqs, want) in cases {
+            let oracle =
+                build_forced(&seqs, &scoring, Mode::Nw, SearchType::Score, Backend::Scalar, 4)
+                    .unwrap();
+            assert_eq!(oracle.scan(&mut Scratch::new(&oracle), &q).score, want, "scalar oracle");
+            let mut simd_ran = false;
+            for &b in &simd {
+                let Some(db) = build_forced(&seqs, &scoring, Mode::Nw, SearchType::Score, b, 4)
+                else {
+                    continue;
+                };
+                simd_ran = true;
+                assert_eq!(
+                    db.scan(&mut Scratch::new(&db), &q).score,
+                    want,
+                    "{b} must honour asymmetric gaps"
+                );
+            }
+            assert!(
+                simd_ran || simd.is_empty(),
+                "a SIMD backend was available but none ran for q={q:?}"
+            );
+        }
+    }
+
+    /// An asymmetric scheme (distinct deletion/insertion pairs), a small database, and a query, all
+    /// over `0..al`; `Scoring::new_asymmetric` enforces `open >= ext >= 0` per direction.
+    fn asym_scheme_db_query() -> impl Strategy<Value = (Scoring, Vec<Vec<u8>>, Vec<u8>)> {
+        (2usize..=4)
+            .prop_flat_map(|al| {
+                let matrix = prop::collection::vec(-6i32..=6, al * al);
+                let del = (0i32..=8).prop_flat_map(|o| (Just(o), 0i32..=o));
+                let ins = (0i32..=8).prop_flat_map(|o| (Just(o), 0i32..=o));
+                let seqs = prop::collection::vec(
+                    prop::collection::vec(0u8..al as u8, 0..=12),
+                    1..=5,
+                );
+                let q = prop::collection::vec(0u8..al as u8, 0..=12);
+                (Just(al), matrix, del, ins, seqs, q)
+            })
+            .prop_map(|(al, matrix, (od, ed), (oi, ei), seqs, q)| {
+                (
+                    Scoring::new_asymmetric(al, matrix, od, ed, oi, ei).unwrap(),
+                    seqs,
+                    q,
+                )
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// A2 differential: for an ASYMMETRIC scheme, every available SIMD inter-sequence kernel
+        /// (all widths, via per-sequence escalation) must return `scan` / `scan_all` / `scan_scores`
+        /// bit-identical to the scalar `align_core` oracle — which honours del/ins independently
+        /// (A1). This is what pins the SIMD `scan_batch`/`scan_batch_ends` E←del / F←ins wiring; the
+        /// scalar oracle differs from a del-only kernel exactly when an insertion is optimal, so a
+        /// mis-wired backend cannot pass. Covers Score and ScoreEnd across all five modes.
+        #[test]
+        fn asymmetric_scan_identical_across_backends((scoring, seqs, q) in asym_scheme_db_query()) {
+            let simd = available_simd_backends();
+            prop_assume!(!simd.is_empty());
+            let mql = q.len().max(1);
+            for mode in [Mode::Sw, Mode::Nw, Mode::Hw, Mode::Ov, Mode::Shw] {
+                for st in [SearchType::Score, SearchType::ScoreEnd] {
+                    let Some(oracle) = build_forced(&seqs, &scoring, mode, st, Backend::Scalar, mql)
+                    else {
+                        continue;
+                    };
+                    let mut os = Scratch::new(&oracle);
+                    let want_scan = oracle.scan(&mut os, &q);
+                    let mut want_all = Vec::new();
+                    oracle.scan_all(&mut os, &q, &mut want_all);
+                    let mut want_scores = Vec::new();
+                    oracle.scan_scores(&mut os, &q, &mut want_scores);
+
+                    for &b in &simd {
+                        let Some(db) = build_forced(&seqs, &scoring, mode, st, b, mql) else {
+                            continue;
+                        };
+                        let mut s = Scratch::new(&db);
+                        prop_assert_eq!(db.scan(&mut s, &q), want_scan, "{} scan {} {:?}", b, mode, st);
+                        let mut all = Vec::new();
+                        db.scan_all(&mut s, &q, &mut all);
+                        prop_assert_eq!(all, want_all.clone(), "{} scan_all {} {:?}", b, mode, st);
+                        let mut scores = Vec::new();
+                        db.scan_scores(&mut s, &q, &mut scores);
+                        prop_assert_eq!(scores, want_scores.clone(), "{} scan_scores {} {:?}", b, mode, st);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

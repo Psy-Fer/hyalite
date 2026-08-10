@@ -984,14 +984,15 @@ mod tests {
 
     #[test]
     fn asymmetric_interior_gap_picks_up_the_direction_specific_open() {
-        // match +1 / mismatch -10 forces exactly one gap on each mirror-image case. del open 5,
-        // ins open 3 (ext 1). q=[0] vs t=[1,0]: delete t[0], then match ⇒ -5 + 1 = -4 (a deletion).
-        // The mirror q=[1,0] vs t=[0]: insert q[0], then match ⇒ -3 + 1 = -2 (an insertion). A
-        // symmetric scheme would score both the same; the differing values prove E/F use their own
-        // set (and that the del/ins mapping is not transposed).
+        // match +1 / mismatch -10, del open 5, ins open 3 (ext 1). These gaps sit *between* matched
+        // bases, so they exercise the interior E/F recurrence — not the borders (a leading/trailing
+        // gap would; those are covered above). q=[0,1,0] vs t=[0,0]: match, INSERT q[1] (ins.open 3),
+        // match ⇒ 1 - 3 + 1 = -1 (F). The transpose q=[0,0] vs t=[0,1,0]: match, DELETE t[1]
+        // (del.open 5), match ⇒ 1 - 5 + 1 = -3 (E). Distinct values prove E/F use their own set and
+        // are not transposed; a symmetric scheme would score the two the same.
         let s = Scoring::new_asymmetric(2, vec![1, -10, -10, 1], 5, 1, 3, 1).unwrap();
-        assert_eq!(oracle_score(&[0], &[1, 0], &s, Mode::Nw), -4, "deletion path");
-        assert_eq!(oracle_score(&[1, 0], &[0], &s, Mode::Nw), -2, "insertion path");
+        assert_eq!(oracle_score(&[0, 1, 0], &[0, 0], &s, Mode::Nw), -1, "interior insertion (F)");
+        assert_eq!(oracle_score(&[0, 0], &[0, 1, 0], &s, Mode::Nw), -3, "interior deletion (E)");
     }
 
     #[test]

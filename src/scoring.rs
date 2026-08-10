@@ -259,14 +259,18 @@ impl Scoring {
         max_query_len: usize,
         max_target_len: usize,
     ) -> Result<ScoreWidth> {
-        // Symmetric today (`del == ins`), so either direction's pair proves the same width; a
-        // future asymmetric scheme will thread both directions into the bound.
+        // The negative-reach bound is monotonically non-decreasing in gap_open/gap_ext, so proving
+        // the width against the per-direction maxima covers both deletions and insertions at once.
+        // For an asymmetric scheme this can only over-provision the width, never under-prove it;
+        // for a symmetric scheme (`del == ins`) it is exactly the single pair.
+        let gap_open = self.del.open.max(self.ins.open);
+        let gap_ext = self.del.ext.max(self.ins.ext);
         width::required_width(
             mode,
             self.min_entry,
             self.max_entry,
-            self.del.open,
-            self.del.ext,
+            gap_open,
+            gap_ext,
             max_query_len,
             max_target_len,
         )

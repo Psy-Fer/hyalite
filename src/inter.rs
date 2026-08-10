@@ -674,6 +674,31 @@ impl SimdScratch {
     }
 }
 
+/// The four affine gap magnitudes threaded through the inter-sequence kernels: a pair per
+/// direction. `del` scores deletions (the horizontal `E` state and the top border); `ins` scores
+/// insertions (the vertical `F` state and the left border). Symmetric schemes carry `del == ins`.
+#[derive(Clone, Copy)]
+pub(crate) struct GapCosts {
+    pub go_del: i32,
+    pub ge_del: i32,
+    pub go_ins: i32,
+    pub ge_ins: i32,
+}
+
+impl GapCosts {
+    #[inline]
+    pub(crate) fn from_scoring(scoring: &Scoring) -> Self {
+        let del = scoring.gaps_del();
+        let ins = scoring.gaps_ins();
+        GapCosts {
+            go_del: del.open,
+            ge_del: del.ext,
+            go_ins: ins.open,
+            ge_ins: ins.ext,
+        }
+    }
+}
+
 /// Per-batch column loop over prebuilt packing and reused byte buffers. Writes `batch.real`
 /// scores into `out`. Score-only; end positions are recovered elsewhere.
 // `#[inline(always)]` so this hot loop — and `L`'s intrinsic ops — folds into the
@@ -685,8 +710,7 @@ fn scan_batch<L: Lanes>(
     letter_profile: &[L::Elem],
     al: usize,
     batch: &PackedBatch<L::Elem>,
-    go: i32,
-    ge: i32,
+    gaps: GapCosts,
     flags: &Flags,
     h: &mut [L::Elem],
     f: &mut [L::Elem],
@@ -697,8 +721,12 @@ fn scan_batch<L: Lanes>(
     let w = batch.w;
     let cols = (w + 1) * lanes;
 
-    let go_v = L::splat(L::Elem::sat(go));
-    let ge_v = L::splat(L::Elem::sat(ge));
+    // E and the top border charge deletions (`del`); F and the left border charge insertions
+    // (`ins`). Symmetric schemes have `del == ins`, so these four splats collapse to two.
+    let go_del_v = L::splat(L::Elem::sat(gaps.go_del));
+    let ge_del_v = L::splat(L::Elem::sat(gaps.ge_del));
+    let go_ins_v = L::splat(L::Elem::sat(gaps.go_ins));
+    let ge_ins_v = L::splat(L::Elem::sat(gaps.ge_ins));
     let zero = L::splat(L::Elem::ZERO);
     let neg = L::splat(L::Elem::NEG);
 
@@ -714,7 +742,7 @@ fn scan_batch<L: Lanes>(
         let border = if flags.top_row_free {
             zero
         } else {
-            L::splat(L::Elem::sat(-gap_penalty(go, ge, j)))
+            L::splat(L::Elem::sat(-gap_penalty(gaps.go_del, gaps.ge_del, j)))
         };
         L::store(border, &mut prev[j * lanes..]);
         L::store(neg, &mut f[j * lanes..]);
@@ -740,7 +768,7 @@ fn scan_batch<L: Lanes>(
         let border = if flags.left_col_free {
             zero
         } else {
-            L::splat(L::Elem::sat(-gap_penalty(go, ge, i)))
+            L::splat(L::Elem::sat(-gap_penalty(gaps.go_ins, gaps.ge_ins, i)))
         };
         L::store(border, &mut cur[0..lanes]);
         let qi = query[i - 1] as usize;
@@ -749,12 +777,12 @@ fn scan_batch<L: Lanes>(
             let col = j * lanes;
             let prevcol = (j - 1) * lanes;
             e = L::max(
-                L::sub_sat(L::load(&cur[prevcol..]), go_v),
-                L::sub_sat(e, ge_v),
+                L::sub_sat(L::load(&cur[prevcol..]), go_del_v),
+                L::sub_sat(e, ge_del_v),
             );
             let f_j = L::max(
-                L::sub_sat(L::load(&prev[col..]), go_v),
-                L::sub_sat(L::load(&f[col..]), ge_v),
+                L::sub_sat(L::load(&prev[col..]), go_ins_v),
+                L::sub_sat(L::load(&f[col..]), ge_ins_v),
             );
             L::store(f_j, &mut f[col..]);
             // Substitution vector = score(query[i], target_k[j]) per lane, from the chosen layout.
@@ -841,8 +869,7 @@ fn scan_batch_ends<L: LanesEnds>(
     letter_profile: &[L::Elem],
     al: usize,
     batch: &PackedBatch<L::Elem>,
-    go: i32,
-    ge: i32,
+    gaps: GapCosts,
     flags: &Flags,
     h: &mut [L::Elem],
     f: &mut [L::Elem],
@@ -855,8 +882,12 @@ fn scan_batch_ends<L: LanesEnds>(
     let w = batch.w;
     let cols = (w + 1) * lanes;
 
-    let go_v = L::splat(L::Elem::sat(go));
-    let ge_v = L::splat(L::Elem::sat(ge));
+    // E and the top border charge deletions (`del`); F and the left border charge insertions
+    // (`ins`). Symmetric schemes have `del == ins`, so these four splats collapse to two.
+    let go_del_v = L::splat(L::Elem::sat(gaps.go_del));
+    let ge_del_v = L::splat(L::Elem::sat(gaps.ge_del));
+    let go_ins_v = L::splat(L::Elem::sat(gaps.go_ins));
+    let ge_ins_v = L::splat(L::Elem::sat(gaps.ge_ins));
     let zero = L::splat(L::Elem::ZERO);
     let neg = L::splat(L::Elem::NEG);
     let all = L::splat(L::Elem::MASK); // every lane active (all bits set)
@@ -870,7 +901,7 @@ fn scan_batch_ends<L: LanesEnds>(
         let border = if flags.top_row_free {
             zero
         } else {
-            L::splat(L::Elem::sat(-gap_penalty(go, ge, j)))
+            L::splat(L::Elem::sat(-gap_penalty(gaps.go_del, gaps.ge_del, j)))
         };
         L::store(border, &mut prev[j * lanes..]);
         L::store(neg, &mut f[j * lanes..]);
@@ -904,7 +935,7 @@ fn scan_batch_ends<L: LanesEnds>(
         let border = if flags.left_col_free {
             zero
         } else {
-            L::splat(L::Elem::sat(-gap_penalty(go, ge, i)))
+            L::splat(L::Elem::sat(-gap_penalty(gaps.go_ins, gaps.ge_ins, i)))
         };
         L::store(border, &mut cur[0..lanes]);
         let qi = query[i - 1] as usize;
@@ -913,12 +944,12 @@ fn scan_batch_ends<L: LanesEnds>(
             let col = j * lanes;
             let prevcol = (j - 1) * lanes;
             e = L::max(
-                L::sub_sat(L::load(&cur[prevcol..]), go_v),
-                L::sub_sat(e, ge_v),
+                L::sub_sat(L::load(&cur[prevcol..]), go_del_v),
+                L::sub_sat(e, ge_del_v),
             );
             let f_j = L::max(
-                L::sub_sat(L::load(&prev[col..]), go_v),
-                L::sub_sat(L::load(&f[col..]), ge_v),
+                L::sub_sat(L::load(&prev[col..]), go_ins_v),
+                L::sub_sat(L::load(&f[col..]), ge_ins_v),
             );
             L::store(f_j, &mut f[col..]);
             let sub = match &batch.sub {
@@ -1021,7 +1052,7 @@ pub(crate) fn scan_batched<L: Lanes>(
     dp: &mut kernel::DpBuffers,
 ) -> BestHit {
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+    let gaps = GapCosts::from_scoring(scoring);
 
     let mut best_score = i32::MIN;
     let mut best_index = 0usize;
@@ -1031,8 +1062,7 @@ pub(crate) fn scan_batched<L: Lanes>(
             &packed.letter_profile,
             packed.alphabet_len,
             batch,
-            go,
-            ge,
+            gaps,
             &flags,
             h,
             f,
@@ -1132,8 +1162,7 @@ pub(crate) fn scan_dispatch(
 fn fill_scores_lanes<L: Lanes>(
     packed: &PackedDb<L::Elem>,
     query: &[u8],
-    go: i32,
-    ge: i32,
+    gaps: GapCosts,
     flags: &Flags,
     h: &mut [L::Elem],
     f: &mut [L::Elem],
@@ -1147,8 +1176,7 @@ fn fill_scores_lanes<L: Lanes>(
             &packed.letter_profile,
             packed.alphabet_len,
             batch,
-            go,
-            ge,
+            gaps,
             flags,
             h,
             f,
@@ -1162,43 +1190,41 @@ pub(crate) fn fill_scores(
     backend: crate::Backend,
     packed: &Packed,
     mode: Mode,
-    gap_open: i32,
-    gap_ext: i32,
+    gaps: GapCosts,
     query: &[u8],
     sc: &mut SimdScratch,
 ) {
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (gap_open, gap_ext);
     match (packed, backend) {
         #[cfg(target_arch = "x86_64")]
-        (Packed::I8(p), crate::Backend::Avx2) => avx2::run_scores(p, query, go, ge, &flags, sc),
+        (Packed::I8(p), crate::Backend::Avx2) => avx2::run_scores(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I8(p), crate::Backend::Sse41) => sse41::run_scores(p, query, go, ge, &flags, sc),
+        (Packed::I8(p), crate::Backend::Sse41) => sse41::run_scores(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "aarch64")]
-        (Packed::I8(p), crate::Backend::Neon) => neon::run_scores(p, query, go, ge, &flags, sc),
+        (Packed::I8(p), crate::Backend::Neon) => neon::run_scores(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
         (Packed::I16(p), crate::Backend::Avx2) => {
-            avx2::run_scores_i16(p, query, go, ge, &flags, sc)
+            avx2::run_scores_i16(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "x86_64")]
         (Packed::I16(p), crate::Backend::Sse41) => {
-            sse41::run_scores_i16(p, query, go, ge, &flags, sc)
+            sse41::run_scores_i16(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "aarch64")]
         (Packed::I16(p), crate::Backend::Neon) => {
-            neon::run_scores_i16(p, query, go, ge, &flags, sc)
+            neon::run_scores_i16(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "x86_64")]
         (Packed::I32(p), crate::Backend::Avx2) => {
-            avx2::run_scores_i32(p, query, go, ge, &flags, sc)
+            avx2::run_scores_i32(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "x86_64")]
         (Packed::I32(p), crate::Backend::Sse41) => {
-            sse41::run_scores_i32(p, query, go, ge, &flags, sc)
+            sse41::run_scores_i32(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "aarch64")]
         (Packed::I32(p), crate::Backend::Neon) => {
-            neon::run_scores_i32(p, query, go, ge, &flags, sc)
+            neon::run_scores_i32(p, query, gaps, &flags, sc)
         }
         (_, other) => unreachable!("no inter-sequence kernel for backend {other}"),
     }
@@ -1227,36 +1253,34 @@ pub(crate) fn fill_ends(
     backend: crate::Backend,
     packed: &Packed,
     mode: Mode,
-    gap_open: i32,
-    gap_ext: i32,
+    gaps: GapCosts,
     query: &[u8],
     sc: &mut SimdScratch,
 ) {
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (gap_open, gap_ext);
     match (packed, backend) {
         #[cfg(target_arch = "x86_64")]
-        (Packed::I8(p), crate::Backend::Avx2) => avx2::run_ends(p, query, go, ge, &flags, sc),
+        (Packed::I8(p), crate::Backend::Avx2) => avx2::run_ends(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I8(p), crate::Backend::Sse41) => sse41::run_ends(p, query, go, ge, &flags, sc),
+        (Packed::I8(p), crate::Backend::Sse41) => sse41::run_ends(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "aarch64")]
-        (Packed::I8(p), crate::Backend::Neon) => neon::run_ends(p, query, go, ge, &flags, sc),
+        (Packed::I8(p), crate::Backend::Neon) => neon::run_ends(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I16(p), crate::Backend::Avx2) => avx2::run_ends_i16(p, query, go, ge, &flags, sc),
+        (Packed::I16(p), crate::Backend::Avx2) => avx2::run_ends_i16(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
         (Packed::I16(p), crate::Backend::Sse41) => {
-            sse41::run_ends_i16(p, query, go, ge, &flags, sc)
+            sse41::run_ends_i16(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "aarch64")]
-        (Packed::I16(p), crate::Backend::Neon) => neon::run_ends_i16(p, query, go, ge, &flags, sc),
+        (Packed::I16(p), crate::Backend::Neon) => neon::run_ends_i16(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I32(p), crate::Backend::Avx2) => avx2::run_ends_i32(p, query, go, ge, &flags, sc),
+        (Packed::I32(p), crate::Backend::Avx2) => avx2::run_ends_i32(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
         (Packed::I32(p), crate::Backend::Sse41) => {
-            sse41::run_ends_i32(p, query, go, ge, &flags, sc)
+            sse41::run_ends_i32(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "aarch64")]
-        (Packed::I32(p), crate::Backend::Neon) => neon::run_ends_i32(p, query, go, ge, &flags, sc),
+        (Packed::I32(p), crate::Backend::Neon) => neon::run_ends_i32(p, query, gaps, &flags, sc),
         (_, other) => unreachable!("no inter-sequence end kernel for backend {other}"),
     }
 }
@@ -1269,8 +1293,7 @@ pub(crate) fn fill_ends(
 fn fill_ends_lanes<L: LanesEnds>(
     packed: &PackedDb<L::Elem>,
     query: &[u8],
-    go: i32,
-    ge: i32,
+    gaps: GapCosts,
     flags: &Flags,
     h: &mut [L::Elem],
     f: &mut [L::Elem],
@@ -1286,8 +1309,7 @@ fn fill_ends_lanes<L: LanesEnds>(
             &packed.letter_profile,
             packed.alphabet_len,
             batch,
-            go,
-            ge,
+            gaps,
             flags,
             h,
             f,
@@ -1305,6 +1327,7 @@ pub(crate) mod sse41 {
     #![allow(unsafe_code)]
 
     use super::{
+        GapCosts,
         Flags, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes, fill_scores_lanes,
         scan_batched,
     };
@@ -1483,16 +1506,14 @@ pub(crate) mod sse41 {
     unsafe fn scores_ff(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<Sse41>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h,
             &mut sc.f,
@@ -1504,29 +1525,26 @@ pub(crate) mod sse41 {
     pub(crate) fn run_scores(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("sse4.1"));
-        unsafe { scores_ff(packed, query, go, ge, flags, sc) }
+        unsafe { scores_ff(packed, query, gaps, flags, sc) }
     }
 
     #[target_feature(enable = "sse4.1")]
     unsafe fn ends_ff(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<Sse41>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h,
             &mut sc.f,
@@ -1540,13 +1558,12 @@ pub(crate) mod sse41 {
     pub(crate) fn run_ends(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("sse4.1"));
-        unsafe { ends_ff(packed, query, go, ge, flags, sc) }
+        unsafe { ends_ff(packed, query, gaps, flags, sc) }
     }
 
     /// 8-lane SSE4.1 backend at `i16` (Score only; `i16` databases use the Precomputed layout).
@@ -1684,16 +1701,14 @@ pub(crate) mod sse41 {
     unsafe fn scores_ff_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<Sse41I16>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h16,
             &mut sc.f16,
@@ -1705,29 +1720,26 @@ pub(crate) mod sse41 {
     pub(crate) fn run_scores_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("sse4.1"));
-        unsafe { scores_ff_i16(packed, query, go, ge, flags, sc) }
+        unsafe { scores_ff_i16(packed, query, gaps, flags, sc) }
     }
 
     #[target_feature(enable = "sse4.1")]
     unsafe fn ends_ff_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<Sse41I16>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h16,
             &mut sc.f16,
@@ -1742,13 +1754,12 @@ pub(crate) mod sse41 {
     pub(crate) fn run_ends_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("sse4.1"));
-        unsafe { ends_ff_i16(packed, query, go, ge, flags, sc) }
+        unsafe { ends_ff_i16(packed, query, gaps, flags, sc) }
     }
 
     /// 4-lane SSE4.1 `i32` backend. Arithmetic is plain (non-saturating) `_mm_add/sub_epi32`: x86 has
@@ -1896,16 +1907,14 @@ pub(crate) mod sse41 {
     unsafe fn scores_ff_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<Sse41I32>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h32,
             &mut sc.f32,
@@ -1917,29 +1926,26 @@ pub(crate) mod sse41 {
     pub(crate) fn run_scores_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("sse4.1"));
-        unsafe { scores_ff_i32(packed, query, go, ge, flags, sc) }
+        unsafe { scores_ff_i32(packed, query, gaps, flags, sc) }
     }
 
     #[target_feature(enable = "sse4.1")]
     unsafe fn ends_ff_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<Sse41I32>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h32,
             &mut sc.f32,
@@ -1954,13 +1960,12 @@ pub(crate) mod sse41 {
     pub(crate) fn run_ends_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("sse4.1"));
-        unsafe { ends_ff_i32(packed, query, go, ge, flags, sc) }
+        unsafe { ends_ff_i32(packed, query, gaps, flags, sc) }
     }
 }
 
@@ -1970,6 +1975,7 @@ pub(crate) mod avx2 {
     #![allow(unsafe_code)]
 
     use super::{
+        GapCosts,
         Flags, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes, fill_scores_lanes,
         scan_batched,
     };
@@ -2149,16 +2155,14 @@ pub(crate) mod avx2 {
     unsafe fn scores_ff(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<Avx2>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h,
             &mut sc.f,
@@ -2170,29 +2174,26 @@ pub(crate) mod avx2 {
     pub(crate) fn run_scores(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("avx2"));
-        unsafe { scores_ff(packed, query, go, ge, flags, sc) }
+        unsafe { scores_ff(packed, query, gaps, flags, sc) }
     }
 
     #[target_feature(enable = "avx2")]
     unsafe fn ends_ff(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<Avx2>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h,
             &mut sc.f,
@@ -2206,13 +2207,12 @@ pub(crate) mod avx2 {
     pub(crate) fn run_ends(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("avx2"));
-        unsafe { ends_ff(packed, query, go, ge, flags, sc) }
+        unsafe { ends_ff(packed, query, gaps, flags, sc) }
     }
 
     /// 16-lane AVX2 backend at `i16` (Score only; Precomputed layout).
@@ -2348,16 +2348,14 @@ pub(crate) mod avx2 {
     unsafe fn scores_ff_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<Avx2I16>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h16,
             &mut sc.f16,
@@ -2368,29 +2366,26 @@ pub(crate) mod avx2 {
     pub(crate) fn run_scores_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("avx2"));
-        unsafe { scores_ff_i16(packed, query, go, ge, flags, sc) }
+        unsafe { scores_ff_i16(packed, query, gaps, flags, sc) }
     }
 
     #[target_feature(enable = "avx2")]
     unsafe fn ends_ff_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<Avx2I16>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h16,
             &mut sc.f16,
@@ -2405,13 +2400,12 @@ pub(crate) mod avx2 {
     pub(crate) fn run_ends_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("avx2"));
-        unsafe { ends_ff_i16(packed, query, go, ge, flags, sc) }
+        unsafe { ends_ff_i16(packed, query, gaps, flags, sc) }
     }
 
     /// 8-lane AVX2 `i32` backend. Plain (non-saturating) arithmetic, matching the scalar oracle (see
@@ -2555,16 +2549,14 @@ pub(crate) mod avx2 {
     unsafe fn scores_ff_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<Avx2I32>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h32,
             &mut sc.f32,
@@ -2576,29 +2568,26 @@ pub(crate) mod avx2 {
     pub(crate) fn run_scores_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("avx2"));
-        unsafe { scores_ff_i32(packed, query, go, ge, flags, sc) }
+        unsafe { scores_ff_i32(packed, query, gaps, flags, sc) }
     }
 
     #[target_feature(enable = "avx2")]
     unsafe fn ends_ff_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<Avx2I32>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h32,
             &mut sc.f32,
@@ -2613,13 +2602,12 @@ pub(crate) mod avx2 {
     pub(crate) fn run_ends_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         debug_assert!(std::is_x86_feature_detected!("avx2"));
-        unsafe { ends_ff_i32(packed, query, go, ge, flags, sc) }
+        unsafe { ends_ff_i32(packed, query, gaps, flags, sc) }
     }
 }
 
@@ -2630,6 +2618,7 @@ pub(crate) mod neon {
     #![allow(unsafe_code)]
 
     use super::{
+        GapCosts,
         Flags, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes, fill_scores_lanes,
         scan_batched,
     };
@@ -2788,16 +2777,14 @@ pub(crate) mod neon {
     pub(crate) fn run_scores(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<Neon>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h,
             &mut sc.f,
@@ -2809,16 +2796,14 @@ pub(crate) mod neon {
     pub(crate) fn run_ends(
         packed: &PackedDb<i8>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<Neon>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h,
             &mut sc.f,
@@ -2944,16 +2929,14 @@ pub(crate) mod neon {
     pub(crate) fn run_scores_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<NeonI16>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h16,
             &mut sc.f16,
@@ -2965,16 +2948,14 @@ pub(crate) mod neon {
     pub(crate) fn run_ends_i16(
         packed: &PackedDb<i16>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<NeonI16>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h16,
             &mut sc.f16,
@@ -3105,16 +3086,14 @@ pub(crate) mod neon {
     pub(crate) fn run_scores_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_scores_lanes::<NeonI32>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h32,
             &mut sc.f32,
@@ -3125,16 +3104,14 @@ pub(crate) mod neon {
     pub(crate) fn run_ends_i32(
         packed: &PackedDb<i32>,
         query: &[u8],
-        go: i32,
-        ge: i32,
+        gaps: GapCosts,
         flags: &Flags,
         sc: &mut SimdScratch,
     ) {
         fill_ends_lanes::<NeonI32>(
             packed,
             query,
-            go,
-            ge,
+            gaps,
             flags,
             &mut sc.h32,
             &mut sc.f32,
@@ -3267,8 +3244,7 @@ mod tests {
         fill_scores_lanes::<ScalarLanes<N>>(
             &packed,
             query,
-            scoring.gaps_del().open,
-            scoring.gaps_del().ext,
+            GapCosts::from_scoring(scoring),
             &Flags::for_mode(mode),
             &mut sc.h,
             &mut sc.f,
@@ -3327,8 +3303,7 @@ mod tests {
         fill_ends_lanes::<ScalarLanes<N>>(
             &packed,
             query,
-            scoring.gaps_del().open,
-            scoring.gaps_del().ext,
+            GapCosts::from_scoring(scoring),
             &Flags::for_mode(mode),
             &mut sc.h,
             &mut sc.f,
