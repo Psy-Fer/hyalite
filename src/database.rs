@@ -1068,10 +1068,20 @@ mod tests {
         ];
         let simd = available_simd_backends();
         for (q, seqs, want) in cases {
-            let oracle =
-                build_forced(&seqs, &scoring, Mode::Nw, SearchType::Score, Backend::Scalar, 4)
-                    .unwrap();
-            assert_eq!(oracle.scan(&mut Scratch::new(&oracle), &q).score, want, "scalar oracle");
+            let oracle = build_forced(
+                &seqs,
+                &scoring,
+                Mode::Nw,
+                SearchType::Score,
+                Backend::Scalar,
+                4,
+            )
+            .unwrap();
+            assert_eq!(
+                oracle.scan(&mut Scratch::new(&oracle), &q).score,
+                want,
+                "scalar oracle"
+            );
             let mut simd_ran = false;
             for &b in &simd {
                 let Some(db) = build_forced(&seqs, &scoring, Mode::Nw, SearchType::Score, b, 4)
@@ -1100,10 +1110,8 @@ mod tests {
                 let matrix = prop::collection::vec(-6i32..=6, al * al);
                 let del = (0i32..=8).prop_flat_map(|o| (Just(o), 0i32..=o));
                 let ins = (0i32..=8).prop_flat_map(|o| (Just(o), 0i32..=o));
-                let seqs = prop::collection::vec(
-                    prop::collection::vec(0u8..al as u8, 0..=12),
-                    1..=5,
-                );
+                let seqs =
+                    prop::collection::vec(prop::collection::vec(0u8..al as u8, 0..=12), 1..=5);
                 let q = prop::collection::vec(0u8..al as u8, 0..=12);
                 (Just(al), matrix, del, ins, seqs, q)
             })

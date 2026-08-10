@@ -207,17 +207,47 @@ pub fn brute_asym(
             let mut best = i32::MIN;
             if i < m && j < n {
                 let s = mat[q[i] as usize * al + t[j] as usize];
-                best = best.max(s.saturating_add(rec(q, t, mat, al, gd, gi, i + 1, j + 1, Move::Start)));
+                best = best.max(s.saturating_add(rec(
+                    q,
+                    t,
+                    mat,
+                    al,
+                    gd,
+                    gi,
+                    i + 1,
+                    j + 1,
+                    Move::Start,
+                )));
             }
             if j < n {
                 // Right: a gap in the query — the deletion pair.
                 let cost = if last == Move::Right { gd.1 } else { gd.0 };
-                best = best.max((-cost).saturating_add(rec(q, t, mat, al, gd, gi, i, j + 1, Move::Right)));
+                best = best.max((-cost).saturating_add(rec(
+                    q,
+                    t,
+                    mat,
+                    al,
+                    gd,
+                    gi,
+                    i,
+                    j + 1,
+                    Move::Right,
+                )));
             }
             if i < m {
                 // Down: a gap in the target — the insertion pair.
                 let cost = if last == Move::Down { gi.1 } else { gi.0 };
-                best = best.max((-cost).saturating_add(rec(q, t, mat, al, gd, gi, i + 1, j, Move::Down)));
+                best = best.max((-cost).saturating_add(rec(
+                    q,
+                    t,
+                    mat,
+                    al,
+                    gd,
+                    gi,
+                    i + 1,
+                    j,
+                    Move::Down,
+                )));
             }
             best
         }

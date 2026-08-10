@@ -999,8 +999,16 @@ mod tests {
         // (del.open 5), match ⇒ 1 - 5 + 1 = -3 (E). Distinct values prove E/F use their own set and
         // are not transposed; a symmetric scheme would score the two the same.
         let s = Scoring::new_asymmetric(2, vec![1, -10, -10, 1], 5, 1, 3, 1).unwrap();
-        assert_eq!(oracle_score(&[0, 1, 0], &[0, 0], &s, Mode::Nw), -1, "interior insertion (F)");
-        assert_eq!(oracle_score(&[0, 0], &[0, 1, 0], &s, Mode::Nw), -3, "interior deletion (E)");
+        assert_eq!(
+            oracle_score(&[0, 1, 0], &[0, 0], &s, Mode::Nw),
+            -1,
+            "interior insertion (F)"
+        );
+        assert_eq!(
+            oracle_score(&[0, 0], &[0, 1, 0], &s, Mode::Nw),
+            -3,
+            "interior deletion (E)"
+        );
     }
 
     #[test]
@@ -1103,7 +1111,13 @@ mod tests {
         for s in &schemes {
             let (min_e, max_e) = s.entry_bounds();
             let al = s.alphabet_len();
-            for &(m, n) in &[(200usize, 200usize), (300, 60), (60, 300), (150, 151), (400, 400)] {
+            for &(m, n) in &[
+                (200usize, 200usize),
+                (300, 60),
+                (60, 300),
+                (150, 151),
+                (400, 400),
+            ] {
                 let q: Vec<u8> = (0..m).map(|i| (i % al) as u8).collect();
                 let t: Vec<u8> = (0..n).map(|i| ((i + 1) % al) as u8).collect();
                 // Match `Scoring::required_width`: the bound is proven against the per-direction

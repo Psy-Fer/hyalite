@@ -54,13 +54,17 @@ fn align_pair_honours_direction_both_search_types() {
     for st in [SearchType::Score, SearchType::ScoreEnd] {
         // Query longer ⇒ interior insertion (ins.open 3): 1 - 3 + 1 = -1.
         assert_eq!(
-            align_pair(&[0, 1, 0], &[0, 0], &s, Mode::Nw, st).unwrap().score,
+            align_pair(&[0, 1, 0], &[0, 0], &s, Mode::Nw, st)
+                .unwrap()
+                .score,
             -1,
             "insertion path, {st:?}"
         );
         // Target longer ⇒ interior deletion (del.open 5): 1 - 5 + 1 = -3.
         assert_eq!(
-            align_pair(&[0, 0], &[0, 1, 0], &s, Mode::Nw, st).unwrap().score,
+            align_pair(&[0, 0], &[0, 1, 0], &s, Mode::Nw, st)
+                .unwrap()
+                .score,
             -3,
             "deletion path, {st:?}"
         );
@@ -83,13 +87,21 @@ fn align_traceback_cigar_reflects_direction() {
 fn align_pair_span_is_self_consistent_under_asymmetry() {
     // A local span whose interior needs an insertion; the reported span must re-score to `score`
     // via a global alignment of the aligned substrings (the `LocalSpan` self-consistency contract).
-    let s = Scoring::new_asymmetric(4, {
-        let mut m = vec![-3; 16];
-        for i in 0..4 {
-            m[i * 4 + i] = 2;
-        }
-        m
-    }, 6, 1, 2, 1).unwrap();
+    let s = Scoring::new_asymmetric(
+        4,
+        {
+            let mut m = vec![-3; 16];
+            for i in 0..4 {
+                m[i * 4 + i] = 2;
+            }
+            m
+        },
+        6,
+        1,
+        2,
+        1,
+    )
+    .unwrap();
     let q = [0u8, 1, 2, 1, 3, 0];
     let t = [0u8, 1, 3, 0];
     let span = align_pair_span(&q, &t, &s).unwrap();
@@ -169,11 +181,16 @@ fn transposition_invariant() {
     };
     for (q, t) in &pairs {
         for mode in [Mode::Sw, Mode::Nw, Mode::Hw, Mode::Ov, Mode::Shw] {
-            let fwd_pair = align_pair(q, t, &fwd, mode, SearchType::Score).unwrap().score;
+            let fwd_pair = align_pair(q, t, &fwd, mode, SearchType::Score)
+                .unwrap()
+                .score;
             let rev_pair = align_pair(t, q, &rev, tmode(mode), SearchType::Score)
                 .unwrap()
                 .score;
-            assert_eq!(fwd_pair, rev_pair, "align_pair transpose: {mode} q={q:?} t={t:?}");
+            assert_eq!(
+                fwd_pair, rev_pair,
+                "align_pair transpose: {mode} q={q:?} t={t:?}"
+            );
 
             let fwd_tb = align(q, t, &fwd, mode, usize::MAX).unwrap().score;
             let rev_tb = align(t, q, &rev, tmode(mode), usize::MAX).unwrap().score;
@@ -222,7 +239,9 @@ fn database_scan_is_bit_identical_across_backends() {
             oracle.scan_all(&mut os, &query, &mut want);
 
             for &b in &simd {
-                let Some(db) = build(b, mode, st) else { continue };
+                let Some(db) = build(b, mode, st) else {
+                    continue;
+                };
                 let mut sc = Scratch::new(&db);
                 let mut got = Vec::new();
                 db.scan_all(&mut sc, &query, &mut got);

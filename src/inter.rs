@@ -1203,29 +1203,21 @@ pub(crate) fn fill_scores(
         #[cfg(target_arch = "aarch64")]
         (Packed::I8(p), crate::Backend::Neon) => neon::run_scores(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I16(p), crate::Backend::Avx2) => {
-            avx2::run_scores_i16(p, query, gaps, &flags, sc)
-        }
+        (Packed::I16(p), crate::Backend::Avx2) => avx2::run_scores_i16(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
         (Packed::I16(p), crate::Backend::Sse41) => {
             sse41::run_scores_i16(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "aarch64")]
-        (Packed::I16(p), crate::Backend::Neon) => {
-            neon::run_scores_i16(p, query, gaps, &flags, sc)
-        }
+        (Packed::I16(p), crate::Backend::Neon) => neon::run_scores_i16(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I32(p), crate::Backend::Avx2) => {
-            avx2::run_scores_i32(p, query, gaps, &flags, sc)
-        }
+        (Packed::I32(p), crate::Backend::Avx2) => avx2::run_scores_i32(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
         (Packed::I32(p), crate::Backend::Sse41) => {
             sse41::run_scores_i32(p, query, gaps, &flags, sc)
         }
         #[cfg(target_arch = "aarch64")]
-        (Packed::I32(p), crate::Backend::Neon) => {
-            neon::run_scores_i32(p, query, gaps, &flags, sc)
-        }
+        (Packed::I32(p), crate::Backend::Neon) => neon::run_scores_i32(p, query, gaps, &flags, sc),
         (_, other) => unreachable!("no inter-sequence kernel for backend {other}"),
     }
 }
@@ -1268,17 +1260,13 @@ pub(crate) fn fill_ends(
         #[cfg(target_arch = "x86_64")]
         (Packed::I16(p), crate::Backend::Avx2) => avx2::run_ends_i16(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I16(p), crate::Backend::Sse41) => {
-            sse41::run_ends_i16(p, query, gaps, &flags, sc)
-        }
+        (Packed::I16(p), crate::Backend::Sse41) => sse41::run_ends_i16(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "aarch64")]
         (Packed::I16(p), crate::Backend::Neon) => neon::run_ends_i16(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
         (Packed::I32(p), crate::Backend::Avx2) => avx2::run_ends_i32(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "x86_64")]
-        (Packed::I32(p), crate::Backend::Sse41) => {
-            sse41::run_ends_i32(p, query, gaps, &flags, sc)
-        }
+        (Packed::I32(p), crate::Backend::Sse41) => sse41::run_ends_i32(p, query, gaps, &flags, sc),
         #[cfg(target_arch = "aarch64")]
         (Packed::I32(p), crate::Backend::Neon) => neon::run_ends_i32(p, query, gaps, &flags, sc),
         (_, other) => unreachable!("no inter-sequence end kernel for backend {other}"),
@@ -1327,9 +1315,8 @@ pub(crate) mod sse41 {
     #![allow(unsafe_code)]
 
     use super::{
-        GapCosts,
-        Flags, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes, fill_scores_lanes,
-        scan_batched,
+        Flags, GapCosts, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes,
+        fill_scores_lanes, scan_batched,
     };
     use crate::hit::BestHit;
     use crate::kernel::DpBuffers;
@@ -1975,9 +1962,8 @@ pub(crate) mod avx2 {
     #![allow(unsafe_code)]
 
     use super::{
-        GapCosts,
-        Flags, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes, fill_scores_lanes,
-        scan_batched,
+        Flags, GapCosts, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes,
+        fill_scores_lanes, scan_batched,
     };
     use crate::hit::BestHit;
     use crate::kernel::DpBuffers;
@@ -2618,9 +2604,8 @@ pub(crate) mod neon {
     #![allow(unsafe_code)]
 
     use super::{
-        GapCosts,
-        Flags, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes, fill_scores_lanes,
-        scan_batched,
+        Flags, GapCosts, Lanes, LanesEnds, PackedDb, SimdScratch, fill_ends_lanes,
+        fill_scores_lanes, scan_batched,
     };
     use crate::hit::BestHit;
     use crate::kernel::DpBuffers;

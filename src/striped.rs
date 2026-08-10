@@ -1710,12 +1710,16 @@ mod tests {
         let s = Scoring::new_asymmetric(2, vec![1, -10, -10, 1], 5, 1, 3, 1).unwrap();
         for st in [SearchType::Score, SearchType::ScoreEnd] {
             assert_eq!(
-                align_pair(&[0, 1, 0], &[0, 0], &s, Mode::Nw, st).unwrap().score,
+                align_pair(&[0, 1, 0], &[0, 0], &s, Mode::Nw, st)
+                    .unwrap()
+                    .score,
                 -1,
                 "interior insertion (F ← ins), {st:?}"
             );
             assert_eq!(
-                align_pair(&[0, 0], &[0, 1, 0], &s, Mode::Nw, st).unwrap().score,
+                align_pair(&[0, 0], &[0, 1, 0], &s, Mode::Nw, st)
+                    .unwrap()
+                    .score,
                 -3,
                 "interior deletion (E ← del), {st:?}"
             );

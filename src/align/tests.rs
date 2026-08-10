@@ -319,7 +319,10 @@ fn empty_query_against_target() {
     // NW: the whole target is a penalised deletion run.
     let nw = align(&[], &t, &s, Mode::Nw, usize::MAX).unwrap();
     assert_eq!(nw.ops, vec![AlignOp::Del; 3]);
-    assert_eq!(nw.score, -gap_penalty(s.gaps_del().open, s.gaps_del().ext, 3));
+    assert_eq!(
+        nw.score,
+        -gap_penalty(s.gaps_del().open, s.gaps_del().ext, 3)
+    );
     assert_eq!(nw.cigar(), "3D");
     // SW/HW/OV: nothing needs to align, so the empty alignment scores 0.
     for mode in [Mode::Sw, Mode::Hw, Mode::Ov] {
