@@ -51,6 +51,47 @@ pub struct GapPenalties {
     pub ext: i32,
 }
 
+/// Which gap direction a penalty refers to: a **deletion** (a gap in the query, scored by the
+/// horizontal `E` state) or an **insertion** (a gap in the target, scored by the vertical `F`
+/// state). Carried by the penalty-validation errors so an asymmetric scheme reports *which*
+/// direction's pair was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapKind {
+    /// Deletions — gaps in the query.
+    Deletion,
+    /// Insertions — gaps in the target.
+    Insertion,
+}
+
+impl core::fmt::Display for GapKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            GapKind::Deletion => "deletion",
+            GapKind::Insertion => "insertion",
+        })
+    }
+}
+
+/// Validate one direction's gap pair: non-negative magnitudes with `open >= ext` (Opal issue #28).
+/// Checked strictly within the direction — the two directions are never compared against each other.
+fn validate_gaps(kind: GapKind, open: i32, ext: i32) -> Result<()> {
+    if open < 0 || ext < 0 {
+        return Err(Error::NegativeGapPenalty {
+            kind,
+            gap_open: open,
+            gap_ext: ext,
+        });
+    }
+    if open < ext {
+        return Err(Error::GapOpenLessThanExtend {
+            kind,
+            gap_open: open,
+            gap_ext: ext,
+        });
+    }
+    Ok(())
+}
+
 /// A validated substitution-matrix-plus-affine-gap scoring scheme.
 ///
 /// Construct with [`Scoring::new`], which enforces every invariant the kernel relies on:
@@ -82,6 +123,32 @@ impl Scoring {
     /// - [`Error::NegativeGapPenalty`] if either penalty is negative.
     /// - [`Error::GapOpenLessThanExtend`] if `gap_open < gap_ext`.
     pub fn new(alphabet_len: usize, matrix: Vec<i32>, gap_open: i32, gap_ext: i32) -> Result<Self> {
+        // Symmetric shorthand: deletions and insertions share the one gap pair. A gap-penalty
+        // failure is reported against [`GapKind::Deletion`] (both directions carry the same value).
+        Self::new_asymmetric(alphabet_len, matrix, gap_open, gap_ext, gap_open, gap_ext)
+    }
+
+    /// Build an **asymmetric** scheme: distinct gap penalties for deletions (gaps in the query,
+    /// the horizontal `E` state) and insertions (gaps in the target, the vertical `F` state).
+    ///
+    /// [`new`](Self::new) is the symmetric shorthand (both directions equal). Alphabet and matrix
+    /// validation are identical; `gap_open >= gap_ext >= 0` is enforced **per direction** and never
+    /// across directions.
+    ///
+    /// Crate-internal for now: every backend must honour the asymmetric recurrence before this is
+    /// exposed as public API.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`], but a gap-penalty error carries the [`GapKind`] of the offending direction.
+    pub(crate) fn new_asymmetric(
+        alphabet_len: usize,
+        matrix: Vec<i32>,
+        open_del: i32,
+        ext_del: i32,
+        open_ins: i32,
+        ext_ins: i32,
+    ) -> Result<Self> {
         if alphabet_len == 0 {
             return Err(Error::EmptyAlphabet);
         }
@@ -97,28 +164,24 @@ impl Scoring {
             });
         }
 
-        if gap_open < 0 || gap_ext < 0 {
-            return Err(Error::NegativeGapPenalty { gap_open, gap_ext });
-        }
-        if gap_open < gap_ext {
-            return Err(Error::GapOpenLessThanExtend { gap_open, gap_ext });
-        }
+        validate_gaps(GapKind::Deletion, open_del, ext_del)?;
+        validate_gaps(GapKind::Insertion, open_ins, ext_ins)?;
 
         // Safe: alphabet_len >= 1 implies the matrix is non-empty.
         let min_entry = *matrix.iter().min().expect("non-empty matrix");
         let max_entry = *matrix.iter().max().expect("non-empty matrix");
 
-        // Symmetric scheme: deletions and insertions share the one gap pair. Asymmetric schemes
-        // (a distinct pair per direction) arrive via a future `new_asymmetric` constructor.
-        let gaps = GapPenalties {
-            open: gap_open,
-            ext: gap_ext,
-        };
         Ok(Self {
             alphabet_len,
             matrix,
-            del: gaps,
-            ins: gaps,
+            del: GapPenalties {
+                open: open_del,
+                ext: ext_del,
+            },
+            ins: GapPenalties {
+                open: open_ins,
+                ext: ext_ins,
+            },
             min_entry,
             max_entry,
         })
@@ -250,6 +313,7 @@ mod tests {
         assert_eq!(
             err,
             Error::GapOpenLessThanExtend {
+                kind: GapKind::Deletion,
                 gap_open: 4,
                 gap_ext: 5
             }
@@ -300,6 +364,7 @@ mod tests {
             assert_eq!(
                 err,
                 Error::NegativeGapPenalty {
+                    kind: GapKind::Deletion,
                     gap_open: go,
                     gap_ext: ge
                 },
@@ -316,10 +381,63 @@ mod tests {
         assert_eq!(
             err,
             Error::NegativeGapPenalty {
+                kind: GapKind::Deletion,
                 gap_open: -1,
                 gap_ext: 0
             }
         );
+    }
+
+    #[test]
+    fn asymmetric_scheme_stores_each_direction_independently() {
+        // del = (open 6, ext 2), ins = (open 3, ext 1): both pairs survive intact and distinct.
+        let s = Scoring::new_asymmetric(2, match_mismatch(2, 1, -1), 6, 2, 3, 1).unwrap();
+        assert_eq!(s.gaps_del(), GapPenalties { open: 6, ext: 2 });
+        assert_eq!(s.gaps_ins(), GapPenalties { open: 3, ext: 1 });
+        assert_ne!(s.gaps_del(), s.gaps_ins());
+    }
+
+    #[test]
+    fn symmetric_new_equals_new_asymmetric_with_equal_pairs() {
+        // `new` is defined as the equal-pairs shorthand, so the two must build identical schemes.
+        let sym = Scoring::new(3, match_mismatch(3, 2, -1), 5, 2).unwrap();
+        let asym = Scoring::new_asymmetric(3, match_mismatch(3, 2, -1), 5, 2, 5, 2).unwrap();
+        assert_eq!(sym, asym);
+    }
+
+    #[test]
+    fn per_direction_gap_validation_reports_the_offending_direction() {
+        let mat = match_mismatch(2, 1, -1);
+        // Deletion pair inverted (open < ext); insertion pair fine → Deletion error.
+        assert_eq!(
+            Scoring::new_asymmetric(2, mat.clone(), 1, 2, 5, 1).unwrap_err(),
+            Error::GapOpenLessThanExtend {
+                kind: GapKind::Deletion,
+                gap_open: 1,
+                gap_ext: 2
+            }
+        );
+        // Deletion pair fine; insertion pair inverted → Insertion error (never cross-compared).
+        assert_eq!(
+            Scoring::new_asymmetric(2, mat.clone(), 5, 1, 1, 2).unwrap_err(),
+            Error::GapOpenLessThanExtend {
+                kind: GapKind::Insertion,
+                gap_open: 1,
+                gap_ext: 2
+            }
+        );
+        // A negative insertion penalty (deletion pair valid) → Insertion NegativeGapPenalty.
+        assert_eq!(
+            Scoring::new_asymmetric(2, mat.clone(), 5, 1, -1, 0).unwrap_err(),
+            Error::NegativeGapPenalty {
+                kind: GapKind::Insertion,
+                gap_open: -1,
+                gap_ext: 0
+            }
+        );
+        // Cross-direction ordering must NOT be flagged: del.open (2) < ins.ext (3) is fine as long
+        // as each pair is internally valid.
+        assert!(Scoring::new_asymmetric(2, mat, 2, 2, 5, 3).is_ok());
     }
 
     #[test]

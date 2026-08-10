@@ -168,7 +168,12 @@ impl DpBuffers {
 fn fill_dp(query: &[u8], target: &[u8], scoring: &Scoring, flags: &Flags, buf: &mut DpBuffers) {
     let m = query.len();
     let n = target.len();
-    let (gap_open, gap_ext) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+    // E (horizontal, advances the target) scores deletions — gaps in the query; F (vertical,
+    // advances the query) scores insertions — gaps in the target. Each state and its matching
+    // border charges its own gap pair; symmetric schemes have `del == ins`, so this is unchanged
+    // for them.
+    let del = scoring.gaps_del();
+    let ins = scoring.gaps_ins();
     let cols = n + 1;
     let idx = |i: usize, j: usize| i * cols + j;
 
@@ -178,19 +183,20 @@ fn fill_dp(query: &[u8], target: &[u8], scoring: &Scoring, flags: &Flags, buf: &
     h.clear();
     h.resize((m + 1) * cols, 0);
     // Border initialisation. Only H borders, E[i][0], and F[0][j] are ever read by the
-    // recurrence; E/F border sentinels are folded in below.
+    // recurrence; E/F border sentinels are folded in below. The top row is a run along the
+    // target (deletions ⇒ del); the left column a run along the query (insertions ⇒ ins).
     for j in 1..=n {
         h[idx(0, j)] = if flags.top_row_free {
             0
         } else {
-            -gap_penalty(gap_open, gap_ext, j)
+            -gap_penalty(del.open, del.ext, j)
         };
     }
     for i in 1..=m {
         h[idx(i, 0)] = if flags.left_col_free {
             0
         } else {
-            -gap_penalty(gap_open, gap_ext, i)
+            -gap_penalty(ins.open, ins.ext, i)
         };
     }
 
@@ -203,8 +209,8 @@ fn fill_dp(query: &[u8], target: &[u8], scoring: &Scoring, flags: &Flags, buf: &
         let mut e = NEG; // E[i][0]: no query-gap can end at column 0.
         let qrow = scoring.score_row(query[i - 1] as usize); // bound-check once per row, not per cell
         for j in 1..=n {
-            e = (h[idx(i, j - 1)] - gap_open).max(e - gap_ext);
-            f[j] = (h[idx(i - 1, j)] - gap_open).max(f[j] - gap_ext);
+            e = (h[idx(i, j - 1)] - del.open).max(e - del.ext);
+            f[j] = (h[idx(i - 1, j)] - ins.open).max(f[j] - ins.ext);
             let sub = qrow[target[j - 1] as usize];
             let diag = h[idx(i - 1, j - 1)] + sub;
             let mut cell = diag.max(e).max(f[j]);
@@ -953,6 +959,64 @@ mod tests {
             "max cell magnitude {max_mag} exceeds {width} range ({})",
             width.max_abs()
         );
+    }
+
+    // ---- Asymmetric gap penalties: scalar oracle (E ← deletions, F ← insertions) --------------
+
+    /// Score-only via the scalar oracle DP (`fill_dp` + `reduce_answer`).
+    fn oracle_score(q: &[u8], t: &[u8], s: &Scoring, mode: Mode) -> i32 {
+        align_core(q, t, s, mode, &mut DpBuffers::new()).0
+    }
+
+    #[test]
+    fn asymmetric_borders_charge_deletions_and_insertions_from_their_own_sets() {
+        // All-zero matrix isolates the gap cost. del = (open 5, ext 2), ins = (open 3, ext 1).
+        // An empty query vs a target is a pure DELETION run (top border ⇒ del); an empty target
+        // vs a query is a pure INSERTION run (left border ⇒ ins). Lengths 1 and 2 probe open+ext.
+        let s = Scoring::new_asymmetric(2, vec![0; 4], 5, 2, 3, 1).unwrap();
+        // Deletions (gap in the query): open, then open+ext.
+        assert_eq!(oracle_score(&[], &[0], &s, Mode::Nw), -5);
+        assert_eq!(oracle_score(&[], &[0, 0], &s, Mode::Nw), -(5 + 2));
+        // Insertions (gap in the target): the *other* pair.
+        assert_eq!(oracle_score(&[0], &[], &s, Mode::Nw), -3);
+        assert_eq!(oracle_score(&[0, 0], &[], &s, Mode::Nw), -(3 + 1));
+    }
+
+    #[test]
+    fn asymmetric_interior_gap_picks_up_the_direction_specific_open() {
+        // match +1 / mismatch -10 forces exactly one gap on each mirror-image case. del open 5,
+        // ins open 3 (ext 1). q=[0] vs t=[1,0]: delete t[0], then match ⇒ -5 + 1 = -4 (a deletion).
+        // The mirror q=[1,0] vs t=[0]: insert q[0], then match ⇒ -3 + 1 = -2 (an insertion). A
+        // symmetric scheme would score both the same; the differing values prove E/F use their own
+        // set (and that the del/ins mapping is not transposed).
+        let s = Scoring::new_asymmetric(2, vec![1, -10, -10, 1], 5, 1, 3, 1).unwrap();
+        assert_eq!(oracle_score(&[0], &[1, 0], &s, Mode::Nw), -4, "deletion path");
+        assert_eq!(oracle_score(&[1, 0], &[0], &s, Mode::Nw), -2, "insertion path");
+    }
+
+    #[test]
+    fn symmetric_scheme_scores_identically_via_new_and_equal_pair_new_asymmetric() {
+        // With del == ins the asymmetric path must reproduce the symmetric oracle exactly, across
+        // every mode and a spread of pairs — the back-compat guard for the E/F rewiring.
+        let mat = vec![2, -1, -3, -1, 2, -1, -3, -1, 2]; // asymmetric 3x3 to catch a q/t slip
+        for &(go, ge) in &[(2, 1), (5, 2), (7, 7), (4, 0)] {
+            let sym = Scoring::new(3, mat.clone(), go, ge).unwrap();
+            let asym = Scoring::new_asymmetric(3, mat.clone(), go, ge, go, ge).unwrap();
+            for mode in [Mode::Sw, Mode::Nw, Mode::Hw, Mode::Ov, Mode::Shw] {
+                for (q, t) in [
+                    (vec![0u8, 1, 2], vec![0u8, 2, 1]),
+                    (vec![1u8, 1, 0, 2], vec![2u8, 0, 1]),
+                    (vec![0u8], vec![1u8, 2]),
+                    (vec![], vec![0u8, 1, 2]),
+                ] {
+                    assert_eq!(
+                        oracle_score(&q, &t, &asym, mode),
+                        oracle_score(&q, &t, &sym, mode),
+                        "mode {mode}, gaps ({go},{ge}), q={q:?}, t={t:?}"
+                    );
+                }
+            }
+        }
     }
 
     use proptest::prelude::*;
