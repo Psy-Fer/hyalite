@@ -108,9 +108,14 @@ of an optimal *partial* alignment (ending, for `E`/`F`, in a gap), so it is subj
   - `OV` (both ends free): every cell is reachable by a pure diagonal from a `0` border in `≤
     min(m, n)` steps, so `|H| ≤ min(m, n) · |min_entry|`; `E`/`F` add one `gap_open`.
     → `min(m, n) · max(0, −min_entry) + gap_open`.
-  - `NW` / `HW` / `SHW` (a penalised border): a path can accumulate a full mismatch run *and* a
-    full-span gap → `(m + n) · max(0, −min_entry) + gap_open + (m + n − 1) · gap_ext` (over-counts;
-    safe). `SHW` is the transpose of `HW`, with the same bound.
+  - `NW` / `HW` / `SHW` (a penalised border): each cell is the *best* alignment of a prefix pair, so
+    it is at least the diagonal-then-single-gap path and never more negative than `min(i, j) ·
+    |min_entry| + gap_penalty(|i − j|)`. Maximised over the box (linear in `min(i, j)`) at an
+    endpoint → `max( gap_penalty(max(m, n)), min(m, n) · |min_entry| + gap_penalty(|m − n|) ) +
+    gap_open` (the trailing `gap_open` covers an `E`/`F` cell sitting one open below its `H`). `SHW`
+    is the transpose of `HW`; a free border only raises cells, so both share the `NW` bound. This is
+    much tighter than a full-mismatch-run-plus-full-span-gap over-count, so short global/semi-global
+    problems prove a narrower width — never a wider one, so it cannot affect results.
 
 Getting these bounds *tight* matters: too loose and a workload over-provisions to a wider integer
 and loses SIMD (e.g. the CR4 overlap scan would fall back to scalar under a global-style bound);

@@ -1050,6 +1050,7 @@ mod tests {
             (al, mat, go, ge, q, t) in scheme_and_pair()
         ) {
             let scoring = Scoring::new(al, mat, go, ge).unwrap();
+            let (min_e, max_e) = scoring.entry_bounds();
             for mode in [Mode::Sw, Mode::Nw, Mode::Hw, Mode::Ov, Mode::Shw] {
                 let width = scoring.required_width(mode, q.len(), t.len()).unwrap();
                 let max_mag = max_real_cell_magnitude(&q, &t, &scoring, mode);
@@ -1058,6 +1059,66 @@ mod tests {
                     "mode {}: max intermediate cell magnitude {} exceeds {} range ({})",
                     mode, max_mag, width, width.max_abs()
                 );
+                // Stronger and formula-direct: the real max magnitude never exceeds the *bound*
+                // itself (which then picks the width). This is what pins the tightened NW/HW/SHW
+                // bound — a width-only check could pass a loose bound, but an under-tight bound
+                // would let some real cell exceed it here.
+                let bound = crate::width::magnitude_bound(mode, min_e, max_e, go, ge, q.len(), t.len());
+                prop_assert!(
+                    max_mag as i128 <= bound,
+                    "mode {}: max cell magnitude {} exceeds the proven bound {}",
+                    mode, max_mag, bound
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tightened_global_bound_holds_at_scale() {
+        // NW/HW/SHW at lengths where the old `(m+n)·|min_entry| + full-span gap` over-count forced a
+        // wider width than necessary. For adversarial (phased, mismatch-and-gap-heavy) inputs the
+        // tightened bound must still (a) upper-bound every real `H`/`E`/`F` cell and (b) the chosen
+        // width must hold them. This is the regime the tightening changed, so it is checked directly.
+        fn mm(al: usize, m: i32, x: i32) -> Vec<i32> {
+            let mut v = vec![x; al * al];
+            for i in 0..al {
+                v[i * al + i] = m;
+            }
+            v
+        }
+        let schemes = [
+            Scoring::new(4, mm(4, 2, -1), 2, 1).unwrap(),
+            Scoring::new(4, mm(4, 1, -3), 10, 2).unwrap(),
+            Scoring::new(4, mm(4, 5, -2), 6, 1).unwrap(),
+            Scoring::new(2, vec![1, -8, -8, 1], 6, 2).unwrap(),
+        ];
+        for s in &schemes {
+            let (min_e, max_e) = s.entry_bounds();
+            let al = s.alphabet_len();
+            for &(m, n) in &[(200usize, 200usize), (300, 60), (60, 300), (150, 151), (400, 400)] {
+                let q: Vec<u8> = (0..m).map(|i| (i % al) as u8).collect();
+                let t: Vec<u8> = (0..n).map(|i| ((i + 1) % al) as u8).collect();
+                for mode in [Mode::Nw, Mode::Hw, Mode::Shw] {
+                    let width = s.required_width(mode, m, n).unwrap();
+                    let max_mag = max_real_cell_magnitude(&q, &t, s, mode);
+                    let bound = crate::width::magnitude_bound(
+                        mode,
+                        min_e,
+                        max_e,
+                        s.gaps_del().open,
+                        s.gaps_del().ext,
+                        m,
+                        n,
+                    );
+                    assert!(
+                        max_mag as i128 <= bound,
+                        "{mode} {m}x{n}: real cell {max_mag} exceeds bound {bound}"
+                    );
+                    assert!(
+                        max_mag <= width.max_abs(),
+                        "{mode} {m}x{n}: real cell {max_mag} exceeds {width} capacity"
+                    );
+                }
             }
         }
     }

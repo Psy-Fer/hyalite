@@ -18,6 +18,12 @@ All notable changes to `hyalite` are documented here. The format follows
 
 ### Changed
 
+- The `NW` / `HW` / `SHW` score-width proof is **tighter**: it no longer over-counts a full mismatch
+  run *plus* a full-span gap, bounding a cell instead by the deepest diagonal plus its leftover gap.
+  Short global/semi-global databases now prove a narrower integer width (more SIMD lanes, faster),
+  and some inputs that previously exceeded the `i32` range are now accepted. Scores are unchanged —
+  the width affects performance only, never results.
+
 - **Breaking:** `Scoring` exposes its gap penalties as `gaps_del()` / `gaps_ins()` (returning the
   new `GapPenalties`); the previous `gap_open()` / `gap_ext()` accessors are removed. The
   gap-validation errors `Error::NegativeGapPenalty` and `Error::GapOpenLessThanExtend` gained a

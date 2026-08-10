@@ -100,11 +100,18 @@ impl core::fmt::Display for ScoreWidth {
 /// - **`OV`** (both ends free): every cell is reachable by a pure diagonal from a `0` border in at
 ///   most `min(m, n)` steps, so `|H| <= min(m, n) * |min_entry|`; `E`/`F` add one gap opening.
 ///   → `min(m, n) * max(0, -min_entry) + gap_open`.
-/// - **`NW` / `HW`** (a penalised border — the whole query/target overhang can be a charged gap):
-///   bound a full worst-case mismatch run `(m + n) * max(0, -min_entry)` *and* a full-span gap
-///   `gap_open + (m + n - 1) * gap_ext`. This over-counts (a path cannot be all substitutions and
-///   all gaps at once), so it is a safe over-estimate.
-fn magnitude_bound(
+/// - **`NW` / `HW` / `SHW`** (a penalised border): every cell `H[i][j]` is the score of the *best*
+///   alignment of `query[..i]`/`target[..j]`, so it is at least the diagonal-then-single-gap path
+///   `min(i, j) * min_entry - gap_penalty(|i - j|)` and therefore never more negative than
+///   `min(i, j) * |min_entry| + gap_penalty(|i - j|)`. That expression is linear in `min(i, j)`, so
+///   its maximum over the whole box is at an endpoint: either a pure end-to-end gap
+///   `gap_penalty(max(m, n))`, or the deepest diagonal plus the leftover gap
+///   `min(m, n) * |min_entry| + gap_penalty(|m - n|)`. An `E`/`F` cell can sit one `gap_open` below
+///   the `H` it opened from, so add `gap_open`. (`HW`/`SHW` free-border cells are `>=` the `NW`
+///   cell, so the `NW` bound covers them.) This is far tighter than the old
+///   `(m + n) * |min_entry| + full-span gap` over-count, so short global/semi-global problems now
+///   prove a narrower width; it can only ever *raise* the true reachable magnitude, never lower it.
+pub(crate) fn magnitude_bound(
     mode: Mode,
     min_entry: i32,
     max_entry: i32,
@@ -128,9 +135,14 @@ fn magnitude_bound(
     let negative = match mode {
         Mode::Sw => go,
         Mode::Ov => min_ij * max_neg + go,
-        // `Shw` is the transpose of `Hw`: one penalised border (the target overhang can be a
-        // charged gap), so it takes the same wide bound as `Nw`/`Hw`.
-        Mode::Nw | Mode::Hw | Mode::Shw => (m + n) * max_neg + go + (m + n - 1).max(0) * ge,
+        // `Shw` is the transpose of `Hw`; a free border only raises cells vs `Nw`, so all three
+        // share the `Nw` bound. `gp(len)` is the affine gap penalty (0 for an empty gap).
+        Mode::Nw | Mode::Hw | Mode::Shw => {
+            let big = m.max(n);
+            let gp = |len: i128| if len <= 0 { 0 } else { go + (len - 1) * ge };
+            let h_neg = (min_ij * max_neg + gp(big - min_ij)).max(gp(big));
+            h_neg + go
+        }
     };
 
     positive.max(negative)
@@ -222,11 +234,12 @@ mod tests {
         assert_eq!(ceiling, 536_870_911);
 
         // Reviewer's exact repro: NW 1x1, all-zero matrix, gap_open = 2e9 — the penalised border
-        // reaches -2e9, far past the sentinel.
+        // reaches -2e9 and the `E`/`F` cell that opens a gap from it reaches -2·gap_open = -4e9, far
+        // past the sentinel. The bound is the (tight) `gap_penalty(1) + gap_open = 2·gap_open`.
         assert_eq!(
             required_width(Mode::Nw, 0, 0, 2_000_000_000, 1, 1, 1),
             Err(Error::ScoreRangeTooWide {
-                bound: 2_000_000_001
+                bound: 4_000_000_000
             }),
             "huge gap_open must be rejected, not silently wrapped"
         );
@@ -241,10 +254,17 @@ mod tests {
             Err(Error::ScoreRangeTooWide { .. })
         ));
 
-        // A large-but-safe i32 input is still accepted (the ceiling is not over-eager): a 30k-length
-        // global alignment at match +1 proves i32 with magnitude far below the sentinel.
+        // The tightened NW bound: a 30k-length global alignment at match +1 now proves **i16** — its
+        // reachable magnitude is ~30k (a diagonal plus at most a length-|m-n| gap), not the old
+        // `(m+n)·|min_entry| + full-span gap` over-count that forced i32.
         assert_eq!(
             required_width(Mode::Nw, -1, 1, 2, 1, 30_000, 30_000).unwrap(),
+            ScoreWidth::I16
+        );
+        // A large-but-safe i32 input is still accepted (the ceiling is not over-eager): the same 30k
+        // global at match +100 has positive reach 3e6 — well into i32, far below the sentinel.
+        assert_eq!(
+            required_width(Mode::Nw, -1, 100, 2, 1, 30_000, 30_000).unwrap(),
             ScoreWidth::I32
         );
         // And an input landing exactly on the ceiling proves i32; one past it is rejected. SW's
@@ -372,7 +392,9 @@ mod tests {
         // past i32. Must be a clean ScoreRangeTooWide, not an overflow panic.
         let err = required_width(Mode::Nw, -1, 1, 0, 1, 2_000_000_000, 2_000_000_000).unwrap_err();
         match err {
-            Error::ScoreRangeTooWide { bound } => assert!(bound > i32::MAX as i64),
+            // The reachable magnitude (a ~2e9 diagonal at match +1) exceeds the i32 *usable* ceiling
+            // (`|i32::MIN/4| - 1`), which is the real rejection threshold — not `i32::MAX`.
+            Error::ScoreRangeTooWide { bound } => assert!(bound > ScoreWidth::I32.max_abs()),
             other => panic!("expected ScoreRangeTooWide, got {other:?}"),
         }
     }
