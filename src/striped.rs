@@ -132,7 +132,11 @@ fn farrar_score<L: StripedLanes>(
     let qlen = query.len();
     let tlen = target.len();
     let seg = qlen.div_ceil(p);
-    let (go_i, ge_i) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+    // E (horizontal, along the target) scores deletions; F (the vertical cross-lane carry and the
+    // lazy-F correction, along the striped query) scores insertions. Symmetric schemes have
+    // `del == ins`, so every split below collapses to the original single pair.
+    let del = scoring.gaps_del();
+    let ins = scoring.gaps_ins();
     let al = scoring.alphabet_len();
     let neg = L::NEG;
     let zero_e = L::sat(0);
@@ -174,10 +178,12 @@ fn farrar_score<L: StripedLanes>(
         let border = if flags.left_col_free {
             0
         } else {
-            -gap_penalty(go_i, ge_i, pos + 1)
+            // Left column `H[i][0]`: a leading vertical gap — an INSERTION run.
+            -gap_penalty(ins.open, ins.ext, pos + 1)
         };
         bufs.h_store[idx(pos)] = L::sat(border);
-        bufs.e[idx(pos)] = L::sat(border - go_i);
+        // `E[i][1] = H[i][0] - del.open`: opening a horizontal (DELETION) gap from that border.
+        bufs.e[idx(pos)] = L::sat(border - del.open);
     }
 
     // Non-local threshold mask: `MAX` at padding lanes, `MIN` at valid lanes, so `max(H, pad_hi)`
@@ -202,8 +208,10 @@ fn farrar_score<L: StripedLanes>(
     let mut h_load: &mut [L::Elem] = &mut bufs.h_load;
     let e: &mut [L::Elem] = &mut bufs.e;
 
-    let vgo = L::splat(L::sat(go_i));
-    let vge = L::splat(L::sat(ge_i));
+    let vgo_del = L::splat(L::sat(del.open));
+    let vge_del = L::splat(L::sat(del.ext));
+    let vgo_ins = L::splat(L::sat(ins.open));
+    let vge_ins = L::splat(L::sat(ins.ext));
     let zero = L::splat(zero_e);
     // `-∞` splat, used to floor the lazy-F carry at the sentinel. At `i8`/`i16` the saturating
     // `subs` already pins at `Elem::MIN`, so this `max` is a harmless no-op; at `i32` `subs` is plain
@@ -225,7 +233,8 @@ fn farrar_score<L: StripedLanes>(
         let seed = if flags.top_row_free {
             zero_e
         } else {
-            L::sat(-gap_penalty(go_i, ge_i, c))
+            // Top-left border `H[0][j-1]`: a leading horizontal gap — a DELETION run.
+            L::sat(-gap_penalty(del.open, del.ext, c))
         };
         let mut vh = L::shift_up(L::load(&h_store[(seg - 1) * p..]), seed);
         core::mem::swap(&mut h_store, &mut h_load);
@@ -235,9 +244,11 @@ fn farrar_score<L: StripedLanes>(
         let top_next = if flags.top_row_free {
             0
         } else {
-            -gap_penalty(go_i, ge_i, c + 1)
+            // Top border `H[0][j]` for the next row: a leading horizontal gap — a DELETION run.
+            -gap_penalty(del.open, del.ext, c + 1)
         };
-        let mut vf = L::shift_up(L::splat(neg), L::sat(top_next - go_i));
+        // `F[1][j] = H[0][j] - ins.open`: opening a vertical (INSERTION) gap from the top border.
+        let mut vf = L::shift_up(L::splat(neg), L::sat(top_next - ins.open));
 
         for v in 0..seg {
             vh = L::adds(vh, L::load(&prof[v * p..])); // H[i-1][j-1] + score
@@ -248,7 +259,7 @@ fn farrar_score<L: StripedLanes>(
                 vmax = L::max(vmax, vh);
             }
             L::store(vh, &mut h_store[v * p..]);
-            vf = L::max(L::subs(vf, vge), L::subs(vh, vgo)); // F for the next row
+            vf = L::max(L::subs(vf, vge_ins), L::subs(vh, vgo_ins)); // F (insertion) for next row
             vh = L::load(&h_load[v * p..]); // next stripe's diagonal
         }
 
@@ -265,7 +276,7 @@ fn farrar_score<L: StripedLanes>(
                     let vh = L::max(L::load(&h_store[v * p..]), vf);
                     L::store(vh, &mut h_store[v * p..]);
                     vmax = L::max(vmax, vh);
-                    vf = L::max(L::subs(vf, vge), vneg); // floor at the sentinel (see `vneg`)
+                    vf = L::max(L::subs(vf, vge_ins), vneg); // insertion extend; floor at sentinel (see `vneg`)
                 }
                 if !L::any_gt(vf, zero) {
                     break;
@@ -287,7 +298,7 @@ fn farrar_score<L: StripedLanes>(
                 for v in 0..seg {
                     let vh = L::max(L::load(&h_store[v * p..]), vf);
                     L::store(vh, &mut h_store[v * p..]);
-                    vf = L::max(L::subs(vf, vge), vneg); // floor at the sentinel (see `vneg`)
+                    vf = L::max(L::subs(vf, vge_ins), vneg); // insertion extend; floor at sentinel (see `vneg`)
                 }
                 if L::hmax(vf) <= hmin {
                     break;
@@ -312,7 +323,7 @@ fn farrar_score<L: StripedLanes>(
         // H[i][j] exactly as the scalar oracle does.
         for v in 0..seg {
             let h = L::load(&h_store[v * p..]);
-            let en = L::max(L::subs(h, vgo), L::subs(L::load(&e[v * p..]), vge));
+            let en = L::max(L::subs(h, vgo_del), L::subs(L::load(&e[v * p..]), vge_del));
             L::store(en, &mut e[v * p..]);
         }
 
@@ -335,7 +346,7 @@ fn farrar_score<L: StripedLanes>(
         let top = if flags.top_row_free {
             0
         } else {
-            L::to_i32(L::sat(-gap_penalty(go_i, ge_i, tlen)))
+            L::to_i32(L::sat(-gap_penalty(del.open, del.ext, tlen)))
         };
         best = best.max(top);
         for pos in 0..qlen {
@@ -1138,15 +1149,18 @@ mod tests {
     /// oracle for `farrar_position_max`.
     fn naive_sw_colmax(q: &[u8], t: &[u8], s: &Scoring) -> Vec<i32> {
         let (m, n) = (q.len(), t.len());
-        let (go, ge) = (s.gaps_del().open, s.gaps_del().ext);
+        // E (horizontal) ← deletions, F (vertical) ← insertions: asymmetric-aware, so this oracle
+        // covers `new_asymmetric` schemes (unchanged when `del == ins`).
+        let del = s.gaps_del();
+        let ins = s.gaps_ins();
         let ninf = i32::MIN / 2;
         let mut h = vec![vec![0i32; n + 1]; m + 1];
         let mut e = vec![vec![ninf; n + 1]; m + 1];
         let mut f = vec![vec![ninf; n + 1]; m + 1];
         for i in 1..=m {
             for j in 1..=n {
-                e[i][j] = (h[i][j - 1] - go).max(e[i][j - 1] - ge);
-                f[i][j] = (h[i - 1][j] - go).max(f[i - 1][j] - ge);
+                e[i][j] = (h[i][j - 1] - del.open).max(e[i][j - 1] - del.ext);
+                f[i][j] = (h[i - 1][j] - ins.open).max(f[i - 1][j] - ins.ext);
                 let sub = s.score(q[i - 1] as usize, t[j - 1] as usize);
                 h[i][j] = (h[i - 1][j - 1] + sub).max(e[i][j]).max(f[i][j]).max(0);
             }
@@ -1167,6 +1181,20 @@ mod tests {
             Scoring::new(4, id_matrix(4, 5, -4), 6, 3).unwrap(),
             Scoring::new(4, id_matrix(4, 2, -200), 2, 1).unwrap(),
             Scoring::new(4, id_matrix(4, 20, -5), 8, 2).unwrap(), // crosses into i16
+        ]
+    }
+
+    /// Asymmetric analogues of [`scorings`] — distinct deletion/insertion pairs (open and/or ext
+    /// differ), including a mirror pair so both del>ins and ins>del are exercised, and one that
+    /// crosses into `i16`. `assert_matches_oracle` checks each against the asymmetric-aware oracles.
+    fn asym_scorings() -> Vec<Scoring> {
+        // args: (al, matrix, open_del, ext_del, open_ins, ext_ins)
+        vec![
+            Scoring::new_asymmetric(4, id_matrix(4, 2, -1), 5, 1, 2, 1).unwrap(),
+            Scoring::new_asymmetric(4, id_matrix(4, 2, -1), 2, 1, 5, 1).unwrap(), // mirror
+            Scoring::new_asymmetric(4, id_matrix(4, 3, -2), 6, 3, 4, 1).unwrap(),
+            Scoring::new_asymmetric(4, id_matrix(4, 5, -4), 8, 1, 3, 3).unwrap(),
+            Scoring::new_asymmetric(4, id_matrix(4, 20, -5), 10, 4, 6, 2).unwrap(), // crosses i16
         ]
     }
 
@@ -1660,13 +1688,41 @@ mod tests {
         }
 
         let seqs = all_seqs(3, 4);
-        for s in scorings() {
+        // Symmetric and asymmetric schemes alike: the striped kernel (every lane count + hardware)
+        // must match the asymmetric-aware `align_core` oracle for every short pair and mode.
+        for s in scorings().into_iter().chain(asym_scorings()) {
             for q in &seqs {
                 for t in &seqs {
                     assert_matches_oracle(q, t, &s);
                 }
             }
         }
+    }
+
+    /// The public `align_pair` (striped Score path) honours asymmetric gaps: the interior-gap
+    /// discriminator from `kernel::tests` — q=[0,1,0] vs t=[0,0] takes an INSERTION (ins.open 3 ⇒
+    /// -1), the transpose a DELETION (del.open 5 ⇒ -3). A symmetric scheme would tie them, and a
+    /// striped kernel that transposed del/ins or mishandled the lazy-F insertion extend would
+    /// diverge. ScoreEnd (scalar pairwise path) must agree too.
+    #[test]
+    fn asymmetric_interior_gaps_via_align_pair() {
+        use crate::{SearchType, align_pair};
+        let s = Scoring::new_asymmetric(2, vec![1, -10, -10, 1], 5, 1, 3, 1).unwrap();
+        for st in [SearchType::Score, SearchType::ScoreEnd] {
+            assert_eq!(
+                align_pair(&[0, 1, 0], &[0, 0], &s, Mode::Nw, st).unwrap().score,
+                -1,
+                "interior insertion (F ← ins), {st:?}"
+            );
+            assert_eq!(
+                align_pair(&[0, 0], &[0, 1, 0], &s, Mode::Nw, st).unwrap().score,
+                -3,
+                "interior deletion (E ← del), {st:?}"
+            );
+        }
+        // And the full lane-count + hardware differential on the same scheme, all modes.
+        assert_matches_oracle(&[0, 1, 0], &[0, 0], &s);
+        assert_matches_oracle(&[0, 0], &[0, 1, 0], &s);
     }
 
     proptest! {
@@ -1680,7 +1736,9 @@ mod tests {
             // `assert_matches_oracle` covers every in-scope mode at the proven width (i8 or i16),
             // every scalar lane count, and the hardware backend. Lengths up to 40 with the
             // high-match scoring push well into i16 territory. (A panic fails the proptest.)
-            for s in scorings() {
+            // Both symmetric and asymmetric schemes are exercised — the asymmetric ones make the
+            // lazy-F insertion extend / E deletion extend split load-bearing.
+            for s in scorings().into_iter().chain(asym_scorings()) {
                 assert_matches_oracle(&q, &t, &s);
             }
         }

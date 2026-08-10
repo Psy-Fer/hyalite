@@ -1063,15 +1063,18 @@ mod tests {
     /// best. Deliberately a separate implementation from `fill_dp` (Vec-of-Vec, explicit E/F).
     fn naive_sw_colmax(q: &[u8], t: &[u8], s: &Scoring) -> (Vec<i32>, i32) {
         let (m, n) = (q.len(), t.len());
-        let (go, ge) = (s.gaps_del().open, s.gaps_del().ext);
+        // E (horizontal) charges deletions, F (vertical) insertions — asymmetric-aware so this
+        // oracle covers `new_asymmetric` schemes too (identical to before when `del == ins`).
+        let del = s.gaps_del();
+        let ins = s.gaps_ins();
         let ninf = i32::MIN / 2;
         let mut h = vec![vec![0i32; n + 1]; m + 1];
         let mut e = vec![vec![ninf; n + 1]; m + 1];
         let mut f = vec![vec![ninf; n + 1]; m + 1];
         for i in 1..=m {
             for j in 1..=n {
-                e[i][j] = (h[i][j - 1] - go).max(e[i][j - 1] - ge);
-                f[i][j] = (h[i - 1][j] - go).max(f[i - 1][j] - ge);
+                e[i][j] = (h[i][j - 1] - del.open).max(e[i][j - 1] - del.ext);
+                f[i][j] = (h[i - 1][j] - ins.open).max(f[i - 1][j] - ins.ext);
                 let sub = s.score(q[i - 1] as usize, t[j - 1] as usize);
                 h[i][j] = (h[i - 1][j - 1] + sub).max(e[i][j]).max(f[i][j]).max(0);
             }
