@@ -49,12 +49,20 @@ fn decode(u: &mut Unstructured) -> Result<Case> {
     for cell in &mut matrix {
         *cell = u.int_in_range(lo..=hi)?;
     }
-    // `gap_open >= gap_ext >= 0` (Scoring::new requires it). Reuse the regime's upper bound.
+    // `open >= ext >= 0` per direction (Scoring requires it). Reuse the regime's upper bound. One
+    // bit picks symmetric vs asymmetric: symmetric keeps the historical single-pair coverage dense,
+    // asymmetric exercises distinct deletion/insertion pairs (bwa `-O del,ins -E del,ins`).
     let go_hi = hi.max(0);
-    let gap_open = u.int_in_range(0..=go_hi)?;
-    let gap_ext = u.int_in_range(0..=gap_open)?;
-
-    let scoring = Scoring::new(al, matrix, gap_open, gap_ext).map_err(|_| arbitrary::Error::IncorrectFormat)?;
+    let open_del = u.int_in_range(0..=go_hi)?;
+    let ext_del = u.int_in_range(0..=open_del)?;
+    let scoring = if u.arbitrary()? {
+        Scoring::new(al, matrix, open_del, ext_del)
+    } else {
+        let open_ins = u.int_in_range(0..=go_hi)?;
+        let ext_ins = u.int_in_range(0..=open_ins)?;
+        Scoring::new_asymmetric(al, matrix, open_del, ext_del, open_ins, ext_ins)
+    }
+    .map_err(|_| arbitrary::Error::IncorrectFormat)?;
 
     let mode = MODES[u.int_in_range(0u8..=4)? as usize];
     let search_type = if u.arbitrary()? {

@@ -14,19 +14,20 @@
 //!
 //! Penalties are supplied as **non-negative magnitudes** that are subtracted during alignment.
 //!
-//! # Single gap pair (no asymmetric penalties)
+//! # Symmetric and asymmetric gaps
 //!
-//! A `Scoring` carries **one** gap pair (`gap_open`, `gap_ext`) applied to gaps in either sequence —
-//! deletions (gap in the query) and insertions (gap in the target) are charged identically. This is a
-//! deliberate current-scope decision, not an omission: **asymmetric** schemes — a separate
-//! open/extend per direction, as in bwa's `-O del,ins -E del,ins` (`ksw_extend2`) — are **not
-//! currently supported**. They are researched and deferred, not refused: the recurrence needs only a
-//! per-chain constant swap (the `E` chain uses the deletion pair, `F` the insertion pair) and nothing
-//! about the tie-break or determinism contract changes, so a future `Scoring::new_asymmetric`
-//! constructor can add them without disturbing this API should a concrete workload need it.
+//! [`Scoring::new`] builds a **symmetric** scheme: one gap pair (`gap_open`, `gap_ext`) applied to
+//! gaps in either sequence. [`Scoring::new_asymmetric`] builds a scheme with a **distinct pair per
+//! direction** — deletions (a gap in the query, the horizontal `E` state) and insertions (a gap in
+//! the target, the vertical `F` state) — as in bwa's `-O del,ins -E del,ins` (`ksw_extend2`). The
+//! recurrence is otherwise unchanged: the `E` chain charges the deletion pair and the `F` chain the
+//! insertion pair, so nothing about the [tie-break or determinism contract](crate) differs, and a
+//! symmetric scheme is exactly the `del == ins` case. Read the pairs back with [`Scoring::gaps_del`]
+//! and [`Scoring::gaps_ins`].
 //!
 //! When translating penalties from bwa (which uses ksw's `o + n * e` convention, applied per
-//! direction) into hyalite's Opal `open + (n - 1) * ext`, pass `open = o + e` and `ext = e`.
+//! direction) into hyalite's Opal `open + (n - 1) * ext`, pass `open = o + e` and `ext = e`. bwa's
+//! first value is the deletion, the second the insertion (`-O 6,7` ⇒ `open_del = 6`, `open_ins = 7`).
 
 use crate::error::{Error, Result};
 use crate::mode::Mode;
@@ -128,20 +129,20 @@ impl Scoring {
         Self::new_asymmetric(alphabet_len, matrix, gap_open, gap_ext, gap_open, gap_ext)
     }
 
-    /// Build an **asymmetric** scheme: distinct gap penalties for deletions (gaps in the query,
-    /// the horizontal `E` state) and insertions (gaps in the target, the vertical `F` state).
+    /// Build an **asymmetric** scheme: distinct gap penalties for deletions (a gap in the query,
+    /// the horizontal `E` state) and insertions (a gap in the target, the vertical `F` state). Each
+    /// pair costs `open + (n - 1) * ext` for a gap of length `n`, exactly as [`new`](Self::new).
     ///
-    /// [`new`](Self::new) is the symmetric shorthand (both directions equal). Alphabet and matrix
-    /// validation are identical; `gap_open >= gap_ext >= 0` is enforced **per direction** and never
-    /// across directions.
-    ///
-    /// Crate-internal for now: every backend must honour the asymmetric recurrence before this is
-    /// exposed as public API.
+    /// This maps onto bwa's `-O del,ins -E del,ins` (`ksw_extend2`): the `E` chain charges
+    /// `(open_del, ext_del)`, the `F` chain `(open_ins, ext_ins)`. [`new`](Self::new) is the
+    /// symmetric shorthand (both directions equal). The tie-break and determinism contract are
+    /// unchanged — every backend returns bit-identical results for an asymmetric scheme too.
     ///
     /// # Errors
     ///
-    /// As [`new`], but a gap-penalty error carries the [`GapKind`] of the offending direction.
-    pub(crate) fn new_asymmetric(
+    /// As [`new`](Self::new), but a gap-penalty error carries the [`GapKind`] of the offending
+    /// direction. `open >= ext >= 0` is enforced **per direction** and never across directions.
+    pub fn new_asymmetric(
         alphabet_len: usize,
         matrix: Vec<i32>,
         open_del: i32,

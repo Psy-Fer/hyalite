@@ -77,6 +77,16 @@ The gap-penalty convention is fixed: a gap of length `n` costs `gap_open + (n - 
 (Opal's convention). `gap_open >= gap_ext >= 0` is enforced at construction (Opal issue #28), so
 the kernel may assume it.
 
+**Asymmetric gaps** (`Scoring::new_asymmetric`) do not change any of this. A scheme may carry a
+distinct pair per direction — deletions (the horizontal `E` state) charge the *deletion* pair,
+insertions (the vertical `F` state) the *insertion* pair — but the recurrence, the `−∞` sentinel,
+the `0`-clamp, and the tie-break are identical; a symmetric scheme is exactly the `del == ins` case.
+`open >= ext >= 0` is enforced **per direction**, never across directions. Every backend (scalar
+oracle, inter-sequence SIMD, striped pairwise, and the traceback) applies the same per-direction
+model, so results stay bit-identical. The width proof (§2) bounds the negative reach against the
+per-direction **maxima** (`max(open_del, open_ins)`, `max(ext_del, ext_ins)`); since that bound is
+monotonic in the gap magnitudes it stays a safe over-estimate for both directions at once.
+
 ## 2. The score-width proof bounds *every cell*, not just the final score
 
 `required_width` picks the narrowest `W` whose range provably holds all scores. The subtle,

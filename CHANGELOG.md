@@ -6,6 +6,24 @@ All notable changes to `hyalite` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Asymmetric gap penalties.** `Scoring::new_asymmetric(alphabet_len, matrix, open_del, ext_del,
+  open_ins, ext_ins)` builds a scheme with a distinct gap pair per direction — deletions (a gap in
+  the query) and insertions (a gap in the target) — matching bwa's `-O del,ins -E del,ins`. The
+  recurrence, tie-break, and determinism contract are unchanged: every backend (scalar, SIMD DB
+  scan, striped `align_pair`, and traceback) returns bit-identical results, and a symmetric scheme
+  built with `Scoring::new` is exactly the `del == ins` case. The two pairs are read back with the
+  new `Scoring::gaps_del()` / `gaps_ins()`, returning a `GapPenalties { open, ext }`.
+
+### Changed
+
+- **Breaking:** `Scoring` exposes its gap penalties as `gaps_del()` / `gaps_ins()` (returning the
+  new `GapPenalties`); the previous `gap_open()` / `gap_ext()` accessors are removed. The
+  gap-validation errors `Error::NegativeGapPenalty` and `Error::GapOpenLessThanExtend` gained a
+  `kind: GapKind` field naming the offending direction (reported as `Deletion` for a symmetric
+  scheme built with `Scoring::new`).
+
 ## [0.3.0] - 2026-08-07
 
 ### Added
