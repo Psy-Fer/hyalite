@@ -6,6 +6,8 @@ All notable changes to `hyalite` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-08-10
+
 ### Added
 
 - **Asymmetric gap penalties.** `Scoring::new_asymmetric(alphabet_len, matrix, open_del, ext_del,

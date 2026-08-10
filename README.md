@@ -19,7 +19,7 @@ SIMD parallelisation of Smith-Waterman. It is not affiliated with or endorsed by
 
 ```toml
 [dependencies]
-hyalite = "0.3"
+hyalite = "0.4"
 ```
 
 or run `cargo add hyalite`. Requires Rust 1.85+ (edition 2024); the core has no required
