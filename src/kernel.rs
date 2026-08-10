@@ -617,7 +617,10 @@ pub fn align_pair_span(query: &[u8], target: &[u8], scoring: &Scoring) -> Result
     if m == 0 || n == 0 {
         return Ok(LocalSpan::EMPTY);
     }
-    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+    // E (horizontal) charges deletions; F (vertical) charges insertions. SW borders are free, so
+    // only the recurrence uses these (unchanged when del == ins).
+    let del = scoring.gaps_del();
+    let ins = scoring.gaps_ins();
     let cols = n + 1;
 
     // Two ping-ponged H rows plus, in lock-step, the 0-based `(query_start, target_start)` of the
@@ -646,18 +649,20 @@ pub fn align_pair_span(query: &[u8], target: &[u8], scoring: &Scoring) -> Result
         let mut e = NEG;
         let mut es = (0usize, 0usize);
         for j in 1..=n {
-            // E: gap in the query (horizontal, consumes target). Open from H[i][j-1] or extend E.
-            let e_open = h_cur[j - 1] - go;
-            let e_ext = e - ge;
+            // E: gap in the query (horizontal, consumes target) — a deletion. Open from H[i][j-1]
+            // or extend E.
+            let e_open = h_cur[j - 1] - del.open;
+            let e_ext = e - del.ext;
             if e_open >= e_ext {
                 e = e_open;
                 es = hs_cur[j - 1];
             } else {
                 e = e_ext;
             }
-            // F: gap in the target (vertical, consumes query). Open from H[i-1][j] or extend F.
-            let f_open = h_prev[j] - go;
-            let f_ext = f[j] - ge;
+            // F: gap in the target (vertical, consumes query) — an insertion. Open from H[i-1][j]
+            // or extend F.
+            let f_open = h_prev[j] - ins.open;
+            let f_ext = f[j] - ins.ext;
             if f_open >= f_ext {
                 f[j] = f_open;
                 fs[j] = hs_prev[j];

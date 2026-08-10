@@ -35,6 +35,18 @@ fn scorings() -> Vec<Scoring> {
     ]
 }
 
+/// Asymmetric scorings — distinct deletion/insertion pairs — to exercise the traceback's
+/// per-direction gap charging (walk close conditions, fill_row E/F, borders). Includes a del↔ins
+/// mirror so both del>ins and ins>del are covered. args: (al, matrix, o_del, e_del, o_ins, e_ins).
+fn asym_scorings() -> Vec<Scoring> {
+    vec![
+        Scoring::new_asymmetric(4, id_matrix(4, 2, -1), 5, 1, 2, 1).unwrap(),
+        Scoring::new_asymmetric(4, id_matrix(4, 2, -1), 2, 1, 5, 1).unwrap(), // mirror
+        Scoring::new_asymmetric(4, id_matrix(4, 3, -2), 6, 3, 4, 1).unwrap(),
+        Scoring::new_asymmetric(4, id_matrix(4, 1, -3), 10, 2, 7, 5).unwrap(),
+    ]
+}
+
 /// Independently re-score an alignment from its ops, charging affine penalties per maximal
 /// same-direction gap run. Structurally unlike the DP, so agreement is meaningful.
 fn rescore(a: &Alignment, q: &[u8], t: &[u8], s: &Scoring) -> i32 {
@@ -57,7 +69,8 @@ fn rescore(a: &Alignment, q: &[u8], t: &[u8], s: &Scoring) -> i32 {
                     qi += 1;
                     k += 1;
                 }
-                total -= gap_penalty(s.gaps_del().open, s.gaps_del().ext, len);
+                // Insertions (gaps in the target) charge the insertion pair.
+                total -= gap_penalty(s.gaps_ins().open, s.gaps_ins().ext, len);
             }
             AlignOp::Del => {
                 let mut len = 0;
@@ -232,6 +245,37 @@ fn ov_prefers_smaller_target_end_on_a_tie() {
 }
 
 #[test]
+fn asymmetric_gaps_produce_correct_cigar_and_score() {
+    // del open 5 / ins open 3 (ext 1), match +1 / mismatch -10. The interior gap between two
+    // matched bases exercises the walk's per-direction close (E ← del.open, F ← ins.open) and
+    // fill_row's E/F charging — a symmetric traceback would score both cases the same.
+    let s = Scoring::new_asymmetric(2, vec![1, -10, -10, 1], 5, 1, 3, 1).unwrap();
+
+    // Query longer: q[1] is an interior INSERTION (gap in the target) ⇒ M I M, score 1 - 3 + 1.
+    let a = align(&[0, 1, 0], &[0, 0], &s, Mode::Nw, usize::MAX).unwrap();
+    assert_eq!(a.ops, vec![AlignOp::Match, AlignOp::Ins, AlignOp::Match]);
+    assert_eq!(a.score, -1);
+    assert_eq!(a.cigar(), "1M1I1M");
+    assert_consistent(&a, &[0, 1, 0], &[0, 0], &s, Mode::Nw);
+
+    // Target longer: t[1] is an interior DELETION (gap in the query) ⇒ M D M, score 1 - 5 + 1.
+    let b = align(&[0, 0], &[0, 1, 0], &s, Mode::Nw, usize::MAX).unwrap();
+    assert_eq!(b.ops, vec![AlignOp::Match, AlignOp::Del, AlignOp::Match]);
+    assert_eq!(b.score, -3);
+    assert_eq!(b.cigar(), "1M1D1M");
+    assert_consistent(&b, &[0, 0], &[0, 1, 0], &s, Mode::Nw);
+
+    // Leading/trailing gaps (the borders) too: an empty query vs a 2-base target is a DELETION run
+    // (top-row border, del), the transpose an INSERTION run (left-column border, ins).
+    let del_run = align(&[], &[0, 0], &s, Mode::Nw, usize::MAX).unwrap();
+    assert_eq!(del_run.ops, vec![AlignOp::Del, AlignOp::Del]);
+    assert_eq!(del_run.score, -(5 + 1)); // del.open + del.ext
+    let ins_run = align(&[0, 0], &[], &s, Mode::Nw, usize::MAX).unwrap();
+    assert_eq!(ins_run.ops, vec![AlignOp::Ins, AlignOp::Ins]);
+    assert_eq!(ins_run.score, -(3 + 1)); // ins.open + ins.ext
+}
+
+#[test]
 fn in_alphabet_unknown_symbol_traces_back() {
     // A 5-symbol alphabet where index 4 is an "N": scored, not special-cased. Including at the
     // very start of the alignment (the pyopal crash case) must just produce a valid CIGAR.
@@ -382,7 +426,7 @@ proptest! {
         q in prop::collection::vec(0u8..4, 0..9),
         t in prop::collection::vec(0u8..4, 0..9),
     ) {
-        for s in scorings() {
+        for s in scorings().into_iter().chain(asym_scorings()) {
             for mode in ALL_MODES {
                 let a = align(&q, &t, &s, mode, usize::MAX).unwrap();
                 // Fold the standalone consistency checks into prop_assert form.
@@ -457,7 +501,7 @@ fn checkpoint_matches_full_exhaustively() {
         let seqs = all_seqs(al, maxlen);
         for q in &seqs {
             for t in &seqs {
-                for s in scorings() {
+                for s in scorings().into_iter().chain(asym_scorings()) {
                     for mode in ALL_MODES {
                         let full = traceback_full(q, t, &s, mode);
                         for k in ks_for(q.len()) {
@@ -481,7 +525,7 @@ proptest! {
         q in prop::collection::vec(0u8..4, 1..15),
         t in prop::collection::vec(0u8..4, 1..15),
     ) {
-        for s in scorings() {
+        for s in scorings().into_iter().chain(asym_scorings()) {
             for mode in ALL_MODES {
                 let full = traceback_full(&q, &t, &s, mode);
                 for k in ks_for(q.len()) {

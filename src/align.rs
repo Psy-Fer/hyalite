@@ -351,7 +351,10 @@ fn walk<C: CellSource>(
     gr: usize,
     gc: usize,
 ) -> (usize, usize, Vec<AlignOp>) {
-    let go = scoring.gaps_del().open;
+    // A horizontal (E) gap closes at the deletion open; a vertical (F) gap at the insertion open.
+    // Only the *open* magnitude decides open-vs-extend here; extends are handled by staying in-state.
+    let go_del = scoring.gaps_del().open;
+    let go_ins = scoring.gaps_ins().open;
     let mut i = gr;
     let mut j = gc;
     let mut state = State::H;
@@ -401,7 +404,7 @@ fn walk<C: CellSource>(
                 ops_rev.push(AlignOp::Del);
                 let ev = cells.e(i, j);
                 j -= 1;
-                if ev == cells.h(i, j) - go {
+                if ev == cells.h(i, j) - go_del {
                     state = State::H;
                 } // else stays in E (extend)
             }
@@ -409,7 +412,7 @@ fn walk<C: CellSource>(
                 ops_rev.push(AlignOp::Ins);
                 let fv = cells.f(i, j);
                 i -= 1;
-                if fv == cells.h(i, j) - go {
+                if fv == cells.h(i, j) - go_ins {
                     state = State::H;
                 } // else stays in F (extend)
             }
@@ -457,21 +460,24 @@ fn fill_row(
     scoring: &Scoring,
     flags: &Flags,
 ) {
-    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+    // E (horizontal) charges deletions; F (vertical) and the left-column border charge insertions.
+    let del = scoring.gaps_del();
+    let ins = scoring.gaps_ins();
     let base = cur * cols;
     let pbase = prev * cols;
     h[base] = if flags.left_col_free {
         0
     } else {
-        -gap_penalty(go, ge, i)
+        // Left-column `H[i][0]`: a leading vertical (insertion) gap of length `i`.
+        -gap_penalty(ins.open, ins.ext, i)
     };
     e[base] = NEG;
     // Matching the top-row `E` border: set `F[i][0]` so the walk can trace and *close* a penalised
     // left-column gap; leave `NEG` when the column is free (the walk stops there instead).
     f[base] = if flags.left_col_free { NEG } else { h[base] };
     for j in 1..=n {
-        e[base + j] = (h[base + j - 1] - go).max(e[base + j - 1] - ge);
-        f[base + j] = (h[pbase + j] - go).max(f[pbase + j] - ge);
+        e[base + j] = (h[base + j - 1] - del.open).max(e[base + j - 1] - del.ext);
+        f[base + j] = (h[pbase + j] - ins.open).max(f[pbase + j] - ins.ext);
         let sub = scoring.score(query[i - 1] as usize, target[j - 1] as usize);
         let diag = h[pbase + j - 1] + sub;
         let mut cell = diag.max(e[base + j]).max(f[base + j]);
@@ -488,7 +494,8 @@ fn traceback_full(query: &[u8], target: &[u8], scoring: &Scoring, mode: Mode) ->
     let m = query.len();
     let n = target.len();
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+    // Top-row border is a leading horizontal (deletion) gap; the recurrence lives in `fill_row`.
+    let del = scoring.gaps_del();
     let cols = n + 1;
 
     let mut h = vec![0i32; (m + 1) * cols];
@@ -501,7 +508,7 @@ fn traceback_full(query: &[u8], target: &[u8], scoring: &Scoring, mode: Mode) ->
         h[j] = if flags.top_row_free {
             0
         } else {
-            -gap_penalty(go, ge, j)
+            -gap_penalty(del.open, del.ext, j)
         };
         e[j] = if flags.top_row_free { NEG } else { h[j] };
     }
@@ -654,7 +661,8 @@ fn traceback_checkpoint(
     let m = query.len();
     let n = target.len();
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+    // Top-row border is a leading horizontal (deletion) gap; the recurrence lives in `fill_row`.
+    let del = scoring.gaps_del();
     let cols = n + 1;
     let num_ckpt = m / k + 1;
 
@@ -670,7 +678,7 @@ fn traceback_checkpoint(
         *cell = if flags.top_row_free {
             0
         } else {
-            -gap_penalty(go, ge, j)
+            -gap_penalty(del.open, del.ext, j)
         };
     }
     let mut best = Best::new();
