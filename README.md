@@ -19,7 +19,7 @@ SIMD parallelisation of Smith-Waterman. It is not affiliated with or endorsed by
 
 ```toml
 [dependencies]
-hyalite = "0.3"
+hyalite = "0.4"
 ```
 
 or run `cargo add hyalite`. Requires Rust 1.85+ (edition 2024); the core has no required
@@ -110,6 +110,9 @@ assert_eq!(hit.db_index, 1);       // the perfect-match sequence wins
   memory budget, so the result is byte-identical regardless of the budget.
 - **Modes.** `SW` (local), `NW` (global), `HW` (semi-global: full query aligned within the target),
   `SHW` (its transpose: full target aligned within the query), `OV` (overlap).
+- **Affine gaps, symmetric or asymmetric.** `Scoring::new` sets a single gap pair; `Scoring::new_asymmetric`
+  sets distinct penalties for deletions vs insertions (bwa's `-O del,ins -E del,ins`), read back via
+  `gaps_del()` / `gaps_ins()`. Both are bit-identical across every backend.
 - **No `unsafe` outside the SIMD backend modules**, and the core is dependency-free.
 
 ## Testing

@@ -6,8 +6,8 @@ mod common;
 
 use common::{ALL_MODES, all_sequences, brute, brute_nw, identity_matrix, reference_scan};
 use hyalite::{
-    Backend, BackendChoice, Database, Error, Layout, LayoutChoice, Mode, ScoreWidth, Scoring,
-    Scratch, SearchType, align_pair,
+    Backend, BackendChoice, Database, Error, GapKind, Layout, LayoutChoice, Mode, ScoreWidth,
+    Scoring, Scratch, SearchType, align_pair,
 };
 
 /// Scan `query` against `seqs` on `backend`+`layout` (skips build errors, e.g. an ineligible
@@ -73,6 +73,7 @@ fn opal_28_inverted_gap_penalties_rejected() {
     assert_eq!(
         Scoring::new(2, matrix, 1, 2).unwrap_err(),
         Error::GapOpenLessThanExtend {
+            kind: GapKind::Deletion,
             gap_open: 1,
             gap_ext: 2
         }

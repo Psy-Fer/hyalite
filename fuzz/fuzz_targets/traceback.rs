@@ -5,7 +5,8 @@
 //! with three independent oracles per input:
 //!   * **Ops re-score to the reported score.** Walking the returned `ops` from
 //!     `(query_start, target_start)` — summing matrix entries for `Match`/`Mismatch` and the affine
-//!     `gap_open + (n-1)·gap_ext` for each maximal `Ins`/`Del` run — must reproduce `alignment.score`
+//!     `open + (n-1)·ext` (the deletion pair for a `Del` run, the insertion pair for an `Ins` run;
+//!     equal for a symmetric scheme) for each maximal run — must reproduce `alignment.score`
 //!     exactly, and must consume exactly the reported query/target spans. This catches any
 //!     traceback-walk or CIGAR bug independently of the DP that produced the alignment.
 //!   * **Score agrees with the score-only pass** (`align_pair(.., Score)`).
@@ -29,8 +30,12 @@ const MODES: [Mode; 5] = [Mode::Sw, Mode::Nw, Mode::Hw, Mode::Ov, Mode::Shw];
 struct Case {
     al: usize,
     matrix: Vec<i32>,
-    gap_open: i32,
-    gap_ext: i32,
+    // Per-direction gap pairs (equal for a symmetric case). `del` scores deletions (`Del` ops),
+    // `ins` insertions (`Ins` ops).
+    open_del: i32,
+    ext_del: i32,
+    open_ins: i32,
+    ext_ins: i32,
     mode: Mode,
     query: Vec<u8>,
     target: Vec<u8>,
@@ -48,8 +53,16 @@ fn decode(u: &mut Unstructured) -> Result<Case> {
     for cell in &mut matrix {
         *cell = u.int_in_range(lo..=hi)?;
     }
-    let gap_open = u.int_in_range(0..=hi.max(0))?;
-    let gap_ext = u.int_in_range(0..=gap_open)?;
+    // `open >= ext >= 0` per direction. One bit picks symmetric vs asymmetric (distinct del/ins).
+    let go_hi = hi.max(0);
+    let open_del = u.int_in_range(0..=go_hi)?;
+    let ext_del = u.int_in_range(0..=open_del)?;
+    let (open_ins, ext_ins) = if u.arbitrary()? {
+        (open_del, ext_del)
+    } else {
+        let oi = u.int_in_range(0..=go_hi)?;
+        (oi, u.int_in_range(0..=oi)?)
+    };
     let mode = MODES[u.int_in_range(0u8..=4)? as usize];
 
     let sym = |u: &mut Unstructured| -> Result<u8> { Ok(u.int_in_range(0u8..=(al as u8 - 1))?) };
@@ -64,8 +77,10 @@ fn decode(u: &mut Unstructured) -> Result<Case> {
     Ok(Case {
         al,
         matrix,
-        gap_open,
-        gap_ext,
+        open_del,
+        ext_del,
+        open_ins,
+        ext_ins,
         mode,
         query,
         target,
@@ -84,23 +99,26 @@ fn gap_cost(n: usize, go: i64, ge: i64) -> i64 {
 /// Independently re-score an alignment from its ops, returning `(score, query_consumed,
 /// target_consumed)`. `Match`/`Mismatch` add the matrix entry and advance both; a maximal run of
 /// `Ins` (query-only) or `Del` (target-only) subtracts one affine gap penalty.
+#[allow(clippy::too_many_arguments)]
 fn rescore(
     ops: &[AlignOp],
     query: &[u8],
     target: &[u8],
     al: usize,
     matrix: &[i32],
-    go: i64,
-    ge: i64,
+    del: (i64, i64),
+    ins: (i64, i64),
     qs: usize,
     ts: usize,
 ) -> (i64, usize, usize) {
     let mut score = 0i64;
     let (mut qi, mut ti) = (qs, ts);
-    // Current gap run: (is_ins, length). Flushed (penalty applied) when the op kind changes.
+    // Current gap run: (is_ins, length). Flushed (penalty applied) when the op kind changes; an
+    // `Ins` run charges the insertion pair, a `Del` run the deletion pair.
     let mut run: Option<(bool, usize)> = None;
     let flush = |run: &mut Option<(bool, usize)>, score: &mut i64| {
-        if let Some((_, n)) = run.take() {
+        if let Some((is_ins, n)) = run.take() {
+            let (go, ge) = if is_ins { ins } else { del };
             *score -= gap_cost(n, go, ge);
         }
     };
@@ -143,13 +161,17 @@ fn run(case: Case) {
     let Case {
         al,
         matrix,
-        gap_open,
-        gap_ext,
+        open_del,
+        ext_del,
+        open_ins,
+        ext_ins,
         mode,
         query,
         target,
     } = case;
-    let Ok(scoring) = Scoring::new(al, matrix.clone(), gap_open, gap_ext) else {
+    // `new_asymmetric` with equal pairs is exactly `new`, so this covers both regimes.
+    let Ok(scoring) = Scoring::new_asymmetric(al, matrix.clone(), open_del, ext_del, open_ins, ext_ins)
+    else {
         return;
     };
 
@@ -166,8 +188,8 @@ fn run(case: Case) {
         &target,
         al,
         &matrix,
-        gap_open as i64,
-        gap_ext as i64,
+        (open_del as i64, ext_del as i64),
+        (open_ins as i64, ext_ins as i64),
         full.query_start,
         full.target_start,
     );

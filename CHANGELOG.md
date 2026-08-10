@@ -6,6 +6,32 @@ All notable changes to `hyalite` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-08-10
+
+### Added
+
+- **Asymmetric gap penalties.** `Scoring::new_asymmetric(alphabet_len, matrix, open_del, ext_del,
+  open_ins, ext_ins)` builds a scheme with a distinct gap pair per direction — deletions (a gap in
+  the query) and insertions (a gap in the target) — matching bwa's `-O del,ins -E del,ins`. The
+  recurrence, tie-break, and determinism contract are unchanged: every backend (scalar, SIMD DB
+  scan, striped `align_pair`, and traceback) returns bit-identical results, and a symmetric scheme
+  built with `Scoring::new` is exactly the `del == ins` case. The two pairs are read back with the
+  new `Scoring::gaps_del()` / `gaps_ins()`, returning a `GapPenalties { open, ext }`.
+
+### Changed
+
+- The `NW` / `HW` / `SHW` score-width proof is **tighter**: it no longer over-counts a full mismatch
+  run *plus* a full-span gap, bounding a cell instead by the deepest diagonal plus its leftover gap.
+  Short global/semi-global databases now prove a narrower integer width (more SIMD lanes, faster),
+  and some inputs that previously exceeded the `i32` range are now accepted. Scores are unchanged —
+  the width affects performance only, never results.
+
+- **Breaking:** `Scoring` exposes its gap penalties as `gaps_del()` / `gaps_ins()` (returning the
+  new `GapPenalties`); the previous `gap_open()` / `gap_ext()` accessors are removed. The
+  gap-validation errors `Error::NegativeGapPenalty` and `Error::GapOpenLessThanExtend` gained a
+  `kind: GapKind` field naming the offending direction (reported as `Deletion` for a symmetric
+  scheme built with `Scoring::new`).
+
 ## [0.3.0] - 2026-08-07
 
 ### Added

@@ -170,6 +170,145 @@ pub fn brute(mode: Mode, q: &[u8], t: &[u8], mat: &[i32], al: usize, go: i32, ge
     }
 }
 
+/// Independent brute-force oracle for **asymmetric** gaps: a `Right` move (a gap in the query —
+/// consumes a target base) charges the deletion pair `(go_del, ge_del)`; a `Down` move (a gap in
+/// the target — consumes a query base) charges the insertion pair `(go_ins, ge_ins)`. Same
+/// exhaustive path/substring enumeration as [`brute`] (a structure unlike the library's DP), so
+/// agreement is meaningful. With both pairs equal it reduces to [`brute`].
+#[allow(clippy::too_many_arguments)]
+pub fn brute_asym(
+    mode: Mode,
+    q: &[u8],
+    t: &[u8],
+    mat: &[i32],
+    al: usize,
+    go_del: i32,
+    ge_del: i32,
+    go_ins: i32,
+    ge_ins: i32,
+) -> i32 {
+    fn nw(q: &[u8], t: &[u8], mat: &[i32], al: usize, gd: (i32, i32), gi: (i32, i32)) -> i32 {
+        #[allow(clippy::too_many_arguments)]
+        fn rec(
+            q: &[u8],
+            t: &[u8],
+            mat: &[i32],
+            al: usize,
+            gd: (i32, i32),
+            gi: (i32, i32),
+            i: usize,
+            j: usize,
+            last: Move,
+        ) -> i32 {
+            let (m, n) = (q.len(), t.len());
+            if i == m && j == n {
+                return 0;
+            }
+            let mut best = i32::MIN;
+            if i < m && j < n {
+                let s = mat[q[i] as usize * al + t[j] as usize];
+                best = best.max(s.saturating_add(rec(
+                    q,
+                    t,
+                    mat,
+                    al,
+                    gd,
+                    gi,
+                    i + 1,
+                    j + 1,
+                    Move::Start,
+                )));
+            }
+            if j < n {
+                // Right: a gap in the query — the deletion pair.
+                let cost = if last == Move::Right { gd.1 } else { gd.0 };
+                best = best.max((-cost).saturating_add(rec(
+                    q,
+                    t,
+                    mat,
+                    al,
+                    gd,
+                    gi,
+                    i,
+                    j + 1,
+                    Move::Right,
+                )));
+            }
+            if i < m {
+                // Down: a gap in the target — the insertion pair.
+                let cost = if last == Move::Down { gi.1 } else { gi.0 };
+                best = best.max((-cost).saturating_add(rec(
+                    q,
+                    t,
+                    mat,
+                    al,
+                    gd,
+                    gi,
+                    i + 1,
+                    j,
+                    Move::Down,
+                )));
+            }
+            best
+        }
+        rec(q, t, mat, al, gd, gi, 0, 0, Move::Start)
+    }
+
+    let gd = (go_del, ge_del);
+    let gi = (go_ins, ge_ins);
+    let (m, n) = (q.len(), t.len());
+    match mode {
+        Mode::Nw => nw(q, t, mat, al, gd, gi),
+        Mode::Sw => {
+            let mut best = 0;
+            for a in 0..=m {
+                for b in a..=m {
+                    for c in 0..=n {
+                        for d in c..=n {
+                            best = best.max(nw(&q[a..b], &t[c..d], mat, al, gd, gi));
+                        }
+                    }
+                }
+            }
+            best
+        }
+        Mode::Hw => {
+            let mut best = i32::MIN;
+            for c in 0..=n {
+                for d in c..=n {
+                    best = best.max(nw(q, &t[c..d], mat, al, gd, gi));
+                }
+            }
+            best
+        }
+        Mode::Shw => {
+            let mut best = i32::MIN;
+            for a in 0..=m {
+                for b in a..=m {
+                    best = best.max(nw(&q[a..b], t, mat, al, gd, gi));
+                }
+            }
+            best
+        }
+        Mode::Ov => {
+            let mut best = 0;
+            for a in 0..=m {
+                for b in a..=m {
+                    for c in 0..=n {
+                        for d in c..=n {
+                            if (a == 0 || c == 0) && (b == m || d == n) {
+                                best = best.max(nw(&q[a..b], &t[c..d], mat, al, gd, gi));
+                            }
+                        }
+                    }
+                }
+            }
+            best
+        }
+        _ => unreachable!("ALL_MODES covers every mode"),
+    }
+}
+
 /// Encode an ASCII DNA string to alphabet indices `A,C,G,T,N -> 0,1,2,3,4`, skipping whitespace.
 /// Panics on any other character.
 pub fn encode_dna(seq: &str) -> Vec<u8> {

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3899874e4edf1758290967f9fe3594e9c09aa3a97b56608ec02dbaf4e4a56b64 # shrinks to (scoring, seqs, q) = (Scoring { alphabet_len: 2, matrix: [0, 0, 0, 0], del: GapPenalties { open: 0, ext: 0 }, ins: GapPenalties { open: 1, ext: 0 }, min_entry: 0, max_entry: 0 }, [[0]], [0, 0])

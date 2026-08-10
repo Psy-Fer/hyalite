@@ -30,6 +30,9 @@ pub enum Error {
     /// A gap penalty was negative. Penalties are non-negative magnitudes that are subtracted;
     /// a negative penalty would reward gaps.
     NegativeGapPenalty {
+        /// Which gap direction the offending pair applies to (both, for a symmetric scheme,
+        /// reported as [`GapKind::Deletion`](crate::scoring::GapKind::Deletion)).
+        kind: crate::scoring::GapKind,
         /// The gap-open penalty as supplied.
         gap_open: i32,
         /// The gap-extend penalty as supplied.
@@ -39,6 +42,9 @@ pub enum Error {
     /// `gap_open < gap_ext`. Opal issue #28: the kernel misbehaves in this regime, so it is
     /// rejected up front and the kernel may assume `gap_open >= gap_ext`.
     GapOpenLessThanExtend {
+        /// Which gap direction the offending pair applies to (both, for a symmetric scheme,
+        /// reported as [`GapKind::Deletion`](crate::scoring::GapKind::Deletion)).
+        kind: crate::scoring::GapKind,
         /// The gap-open penalty.
         gap_open: i32,
         /// The gap-extend penalty.
@@ -108,14 +114,22 @@ impl fmt::Display for Error {
                 "substitution matrix must have {expected} entries \
                  (alphabet_len {alphabet_len} squared), but got {got}"
             ),
-            Error::NegativeGapPenalty { gap_open, gap_ext } => write!(
+            Error::NegativeGapPenalty {
+                kind,
+                gap_open,
+                gap_ext,
+            } => write!(
                 f,
-                "gap penalties must be non-negative magnitudes, \
+                "{kind} gap penalties must be non-negative magnitudes, \
                  but got gap_open={gap_open}, gap_ext={gap_ext}"
             ),
-            Error::GapOpenLessThanExtend { gap_open, gap_ext } => write!(
+            Error::GapOpenLessThanExtend {
+                kind,
+                gap_open,
+                gap_ext,
+            } => write!(
                 f,
-                "gap_open ({gap_open}) must be >= gap_ext ({gap_ext}) (Opal issue #28)"
+                "{kind} gap_open ({gap_open}) must be >= gap_ext ({gap_ext}) (Opal issue #28)"
             ),
             Error::ScoreRangeTooWide { bound } => write!(
                 f,
