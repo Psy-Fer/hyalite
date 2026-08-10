@@ -879,7 +879,10 @@ mod tests {
         let m = query.len();
         let n = target.len();
         let flags = Flags::for_mode(mode);
-        let (gap_open, gap_ext) = (scoring.gaps_del().open, scoring.gaps_del().ext);
+        // Asymmetric-aware, in lock-step with `fill_dp`: E and the top border charge deletions, F
+        // and the left column charge insertions (identical to the old single pair when del == ins).
+        let del = scoring.gaps_del();
+        let ins = scoring.gaps_ins();
         let cols = n + 1;
         let idx = |i: usize, j: usize| i * cols + j;
         let sentinel_floor = (NEG / 2) as i64;
@@ -890,14 +893,14 @@ mod tests {
             h[idx(0, j)] = if flags.top_row_free {
                 0
             } else {
-                -gap_penalty(gap_open, gap_ext, j)
+                -gap_penalty(del.open, del.ext, j)
             };
         }
         for i in 1..=m {
             h[idx(i, 0)] = if flags.left_col_free {
                 0
             } else {
-                -gap_penalty(gap_open, gap_ext, i)
+                -gap_penalty(ins.open, ins.ext, i)
             };
         }
         for i in 0..=m {
@@ -911,8 +914,8 @@ mod tests {
         for i in 1..=m {
             let mut e = NEG;
             for j in 1..=n {
-                e = (h[idx(i, j - 1)] - gap_open).max(e - gap_ext);
-                f[j] = (h[idx(i - 1, j)] - gap_open).max(f[j] - gap_ext);
+                e = (h[idx(i, j - 1)] - del.open).max(e - del.ext);
+                f[j] = (h[idx(i - 1, j)] - ins.open).max(f[j] - ins.ext);
                 let sub = scoring.score(query[i - 1] as usize, target[j - 1] as usize);
                 let diag = h[idx(i - 1, j - 1)] + sub;
                 let mut cell = diag.max(e).max(f[j]);
@@ -1091,6 +1094,11 @@ mod tests {
             Scoring::new(4, mm(4, 1, -3), 10, 2).unwrap(),
             Scoring::new(4, mm(4, 5, -2), 6, 1).unwrap(),
             Scoring::new(2, vec![1, -8, -8, 1], 6, 2).unwrap(),
+            // Asymmetric too (del != ins, and its mirror): the width proof bounds against the
+            // per-direction maxima, so an asymmetric scheme must still fit the chosen width.
+            Scoring::new_asymmetric(4, mm(4, 2, -1), 8, 1, 3, 2).unwrap(),
+            Scoring::new_asymmetric(4, mm(4, 2, -1), 3, 2, 8, 1).unwrap(),
+            Scoring::new_asymmetric(2, vec![1, -8, -8, 1], 10, 3, 5, 1).unwrap(),
         ];
         for s in &schemes {
             let (min_e, max_e) = s.entry_bounds();
@@ -1098,18 +1106,14 @@ mod tests {
             for &(m, n) in &[(200usize, 200usize), (300, 60), (60, 300), (150, 151), (400, 400)] {
                 let q: Vec<u8> = (0..m).map(|i| (i % al) as u8).collect();
                 let t: Vec<u8> = (0..n).map(|i| ((i + 1) % al) as u8).collect();
+                // Match `Scoring::required_width`: the bound is proven against the per-direction
+                // gap maxima, so an asymmetric scheme is bounded by `max(del, ins)`.
+                let go = s.gaps_del().open.max(s.gaps_ins().open);
+                let ge = s.gaps_del().ext.max(s.gaps_ins().ext);
                 for mode in [Mode::Nw, Mode::Hw, Mode::Shw] {
                     let width = s.required_width(mode, m, n).unwrap();
                     let max_mag = max_real_cell_magnitude(&q, &t, s, mode);
-                    let bound = crate::width::magnitude_bound(
-                        mode,
-                        min_e,
-                        max_e,
-                        s.gaps_del().open,
-                        s.gaps_del().ext,
-                        m,
-                        n,
-                    );
+                    let bound = crate::width::magnitude_bound(mode, min_e, max_e, go, ge, m, n);
                     assert!(
                         max_mag as i128 <= bound,
                         "{mode} {m}x{n}: real cell {max_mag} exceeds bound {bound}"
