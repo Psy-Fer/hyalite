@@ -32,6 +32,25 @@ use crate::error::{Error, Result};
 use crate::mode::Mode;
 use crate::width::{self, ScoreWidth};
 
+/// Affine gap penalties for a single gap direction.
+///
+/// `open` is the magnitude charged to the first base of a gap and `ext` the magnitude charged to
+/// each subsequent base, so a gap of length `n` costs `open + (n - 1) * ext` (Opal's convention;
+/// see [`Scoring::new`]). Both are non-negative and satisfy `open >= ext` (Opal issue #28);
+/// [`Scoring`] enforces that at construction, so a `GapPenalties` read back from a built `Scoring`
+/// is always valid.
+///
+/// A `Scoring` holds one of these per direction — [`Scoring::gaps_del`] for deletions (gaps in the
+/// query) and [`Scoring::gaps_ins`] for insertions (gaps in the target). The symmetric
+/// [`Scoring::new`] constructor sets both equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GapPenalties {
+    /// Penalty magnitude for opening a gap (charged to its first base).
+    pub open: i32,
+    /// Penalty magnitude for extending a gap (charged to each base after the first).
+    pub ext: i32,
+}
+
 /// A validated substitution-matrix-plus-affine-gap scoring scheme.
 ///
 /// Construct with [`Scoring::new`], which enforces every invariant the kernel relies on:
@@ -41,8 +60,8 @@ use crate::width::{self, ScoreWidth};
 pub struct Scoring {
     alphabet_len: usize,
     matrix: Vec<i32>,
-    gap_open: i32,
-    gap_ext: i32,
+    del: GapPenalties,
+    ins: GapPenalties,
     min_entry: i32,
     max_entry: i32,
 }
@@ -89,11 +108,17 @@ impl Scoring {
         let min_entry = *matrix.iter().min().expect("non-empty matrix");
         let max_entry = *matrix.iter().max().expect("non-empty matrix");
 
+        // Symmetric scheme: deletions and insertions share the one gap pair. Asymmetric schemes
+        // (a distinct pair per direction) arrive via a future `new_asymmetric` constructor.
+        let gaps = GapPenalties {
+            open: gap_open,
+            ext: gap_ext,
+        };
         Ok(Self {
             alphabet_len,
             matrix,
-            gap_open,
-            gap_ext,
+            del: gaps,
+            ins: gaps,
             min_entry,
             max_entry,
         })
@@ -105,16 +130,20 @@ impl Scoring {
         self.alphabet_len
     }
 
-    /// The gap-open penalty magnitude.
+    /// The gap penalties charged to **deletions** — gaps in the query, the horizontal `E` state.
+    ///
+    /// Equal to [`gaps_ins`](Self::gaps_ins) for a symmetric scheme built with [`Scoring::new`].
     #[must_use]
-    pub fn gap_open(&self) -> i32 {
-        self.gap_open
+    pub fn gaps_del(&self) -> GapPenalties {
+        self.del
     }
 
-    /// The gap-extend penalty magnitude.
+    /// The gap penalties charged to **insertions** — gaps in the target, the vertical `F` state.
+    ///
+    /// Equal to [`gaps_del`](Self::gaps_del) for a symmetric scheme built with [`Scoring::new`].
     #[must_use]
-    pub fn gap_ext(&self) -> i32 {
-        self.gap_ext
+    pub fn gaps_ins(&self) -> GapPenalties {
+        self.ins
     }
 
     /// The most negative and most positive substitution-matrix entries, respectively.
@@ -167,12 +196,14 @@ impl Scoring {
         max_query_len: usize,
         max_target_len: usize,
     ) -> Result<ScoreWidth> {
+        // Symmetric today (`del == ins`), so either direction's pair proves the same width; a
+        // future asymmetric scheme will thread both directions into the bound.
         width::required_width(
             mode,
             self.min_entry,
             self.max_entry,
-            self.gap_open,
-            self.gap_ext,
+            self.del.open,
+            self.del.ext,
             max_query_len,
             max_target_len,
         )
@@ -196,8 +227,10 @@ mod tests {
     fn valid_scheme_round_trips_all_accessors() {
         let s = Scoring::new(4, match_mismatch(4, 2, -1), 3, 1).unwrap();
         assert_eq!(s.alphabet_len(), 4);
-        assert_eq!(s.gap_open(), 3);
-        assert_eq!(s.gap_ext(), 1);
+        // `new` is symmetric: both directions carry the same pair.
+        assert_eq!(s.gaps_del(), GapPenalties { open: 3, ext: 1 });
+        assert_eq!(s.gaps_ins(), GapPenalties { open: 3, ext: 1 });
+        assert_eq!(s.gaps_del(), s.gaps_ins());
         assert_eq!(s.entry_bounds(), (-1, 2));
         assert_eq!(s.score(0, 0), 2);
         assert_eq!(s.score(0, 1), -1);

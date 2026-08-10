@@ -132,7 +132,7 @@ fn farrar_score<L: StripedLanes>(
     let qlen = query.len();
     let tlen = target.len();
     let seg = qlen.div_ceil(p);
-    let (go_i, ge_i) = (scoring.gap_open(), scoring.gap_ext());
+    let (go_i, ge_i) = (scoring.gaps_del().open, scoring.gaps_del().ext);
     let al = scoring.alphabet_len();
     let neg = L::NEG;
     let zero_e = L::sat(0);
@@ -1138,7 +1138,7 @@ mod tests {
     /// oracle for `farrar_position_max`.
     fn naive_sw_colmax(q: &[u8], t: &[u8], s: &Scoring) -> Vec<i32> {
         let (m, n) = (q.len(), t.len());
-        let (go, ge) = (s.gap_open(), s.gap_ext());
+        let (go, ge) = (s.gaps_del().open, s.gaps_del().ext);
         let ninf = i32::MIN / 2;
         let mut h = vec![vec![0i32; n + 1]; m + 1];
         let mut e = vec![vec![ninf; n + 1]; m + 1];
@@ -1375,7 +1375,7 @@ mod tests {
     /// (which also allocates its striped buffers per call) is apples-to-apples.
     fn scalar_colmax_baseline(q: &[u8], t: &[u8], s: &Scoring, out: &mut Vec<i32>) {
         let (m, n) = (q.len(), t.len());
-        let (go, ge) = (s.gap_open(), s.gap_ext());
+        let (go, ge) = (s.gaps_del().open, s.gaps_del().ext);
         let cols = n + 1;
         let idx = |i: usize, j: usize| i * cols + j;
         let ninf = i32::MIN / 4;

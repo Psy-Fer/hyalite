@@ -1021,7 +1021,7 @@ pub(crate) fn scan_batched<L: Lanes>(
     dp: &mut kernel::DpBuffers,
 ) -> BestHit {
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (scoring.gap_open(), scoring.gap_ext());
+    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
 
     let mut best_score = i32::MIN;
     let mut best_index = 0usize;
@@ -3267,8 +3267,8 @@ mod tests {
         fill_scores_lanes::<ScalarLanes<N>>(
             &packed,
             query,
-            scoring.gap_open(),
-            scoring.gap_ext(),
+            scoring.gaps_del().open,
+            scoring.gaps_del().ext,
             &Flags::for_mode(mode),
             &mut sc.h,
             &mut sc.f,
@@ -3327,8 +3327,8 @@ mod tests {
         fill_ends_lanes::<ScalarLanes<N>>(
             &packed,
             query,
-            scoring.gap_open(),
-            scoring.gap_ext(),
+            scoring.gaps_del().open,
+            scoring.gaps_del().ext,
             &Flags::for_mode(mode),
             &mut sc.h,
             &mut sc.f,

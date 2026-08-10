@@ -351,7 +351,7 @@ fn walk<C: CellSource>(
     gr: usize,
     gc: usize,
 ) -> (usize, usize, Vec<AlignOp>) {
-    let go = scoring.gap_open();
+    let go = scoring.gaps_del().open;
     let mut i = gr;
     let mut j = gc;
     let mut state = State::H;
@@ -457,7 +457,7 @@ fn fill_row(
     scoring: &Scoring,
     flags: &Flags,
 ) {
-    let (go, ge) = (scoring.gap_open(), scoring.gap_ext());
+    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
     let base = cur * cols;
     let pbase = prev * cols;
     h[base] = if flags.left_col_free {
@@ -488,7 +488,7 @@ fn traceback_full(query: &[u8], target: &[u8], scoring: &Scoring, mode: Mode) ->
     let m = query.len();
     let n = target.len();
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (scoring.gap_open(), scoring.gap_ext());
+    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
     let cols = n + 1;
 
     let mut h = vec![0i32; (m + 1) * cols];
@@ -654,7 +654,7 @@ fn traceback_checkpoint(
     let m = query.len();
     let n = target.len();
     let flags = Flags::for_mode(mode);
-    let (go, ge) = (scoring.gap_open(), scoring.gap_ext());
+    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
     let cols = n + 1;
     let num_ckpt = m / k + 1;
 

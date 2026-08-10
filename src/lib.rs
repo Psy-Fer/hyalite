@@ -62,6 +62,6 @@ pub use kernel::{
     align_pair_span, align_pair_with, align_pairs, score2,
 };
 pub use mode::Mode;
-pub use scoring::Scoring;
+pub use scoring::{GapPenalties, Scoring};
 pub use search::SearchType;
 pub use width::ScoreWidth;

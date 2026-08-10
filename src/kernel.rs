@@ -168,7 +168,7 @@ impl DpBuffers {
 fn fill_dp(query: &[u8], target: &[u8], scoring: &Scoring, flags: &Flags, buf: &mut DpBuffers) {
     let m = query.len();
     let n = target.len();
-    let (gap_open, gap_ext) = (scoring.gap_open(), scoring.gap_ext());
+    let (gap_open, gap_ext) = (scoring.gaps_del().open, scoring.gaps_del().ext);
     let cols = n + 1;
     let idx = |i: usize, j: usize| i * cols + j;
 
@@ -611,7 +611,7 @@ pub fn align_pair_span(query: &[u8], target: &[u8], scoring: &Scoring) -> Result
     if m == 0 || n == 0 {
         return Ok(LocalSpan::EMPTY);
     }
-    let (go, ge) = (scoring.gap_open(), scoring.gap_ext());
+    let (go, ge) = (scoring.gaps_del().open, scoring.gaps_del().ext);
     let cols = n + 1;
 
     // Two ping-ponged H rows plus, in lock-step, the 0-based `(query_start, target_start)` of the
@@ -868,7 +868,7 @@ mod tests {
         let m = query.len();
         let n = target.len();
         let flags = Flags::for_mode(mode);
-        let (gap_open, gap_ext) = (scoring.gap_open(), scoring.gap_ext());
+        let (gap_open, gap_ext) = (scoring.gaps_del().open, scoring.gaps_del().ext);
         let cols = n + 1;
         let idx = |i: usize, j: usize| i * cols + j;
         let sentinel_floor = (NEG / 2) as i64;
@@ -998,7 +998,7 @@ mod tests {
     /// best. Deliberately a separate implementation from `fill_dp` (Vec-of-Vec, explicit E/F).
     fn naive_sw_colmax(q: &[u8], t: &[u8], s: &Scoring) -> (Vec<i32>, i32) {
         let (m, n) = (q.len(), t.len());
-        let (go, ge) = (s.gap_open(), s.gap_ext());
+        let (go, ge) = (s.gaps_del().open, s.gaps_del().ext);
         let ninf = i32::MIN / 2;
         let mut h = vec![vec![0i32; n + 1]; m + 1];
         let mut e = vec![vec![ninf; n + 1]; m + 1];

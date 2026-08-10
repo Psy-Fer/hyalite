@@ -165,8 +165,8 @@ impl Database {
                 self.backend,
                 &group.packed,
                 self.mode,
-                self.scoring.gap_open(),
-                self.scoring.gap_ext(),
+                self.scoring.gaps_del().open,
+                self.scoring.gaps_del().ext,
                 query,
                 &mut scratch.simd,
             );
@@ -226,7 +226,7 @@ impl Database {
         out.clear();
         out.resize(self.sequences.len(), placeholder);
 
-        let (go, ge) = (self.scoring.gap_open(), self.scoring.gap_ext());
+        let (go, ge) = (self.scoring.gaps_del().open, self.scoring.gaps_del().ext);
         let tracks_end = self.search_type.tracks_end();
         let ends_fit_i16 =
             self.max_query_len <= i16::MAX as usize && self.max_target_len <= i16::MAX as usize;
@@ -311,7 +311,7 @@ impl Database {
     ) {
         out.clear();
         out.resize(self.sequences.len(), 0);
-        let (go, ge) = (self.scoring.gap_open(), self.scoring.gap_ext());
+        let (go, ge) = (self.scoring.gaps_del().open, self.scoring.gaps_del().ext);
         for group in &groups.groups {
             inter::fill_scores(
                 self.backend,
@@ -378,8 +378,8 @@ impl Database {
                     self.backend,
                     packed,
                     self.mode,
-                    self.scoring.gap_open(),
-                    self.scoring.gap_ext(),
+                    self.scoring.gaps_del().open,
+                    self.scoring.gaps_del().ext,
                     query,
                     &mut scratch.simd,
                 );
@@ -418,8 +418,8 @@ impl Database {
                 self.backend,
                 packed,
                 self.mode,
-                self.scoring.gap_open(),
-                self.scoring.gap_ext(),
+                self.scoring.gaps_del().open,
+                self.scoring.gaps_del().ext,
                 query,
                 &mut scratch.simd,
             );
@@ -496,8 +496,8 @@ impl Database {
                 self.backend,
                 packed,
                 self.mode,
-                self.scoring.gap_open(),
-                self.scoring.gap_ext(),
+                self.scoring.gaps_del().open,
+                self.scoring.gaps_del().ext,
                 query,
                 &mut scratch.simd,
             );
