@@ -7,6 +7,8 @@
 //! `del.open = 5`, `ins.open = 3` (ext 1) and match +1 / mismatch -10, a query-longer pair takes an
 //! insertion (score -1) and its transpose a deletion (score -3); a symmetric scheme ties them.
 
+mod common;
+
 use hyalite::{
     Backend, BackendChoice, Database, Error, GapKind, GapPenalties, Mode, Scoring, Scratch,
     SearchType, align, align_pair, align_pair_span,
@@ -96,6 +98,87 @@ fn align_pair_span_is_self_consistent_under_asymmetry() {
         let tsub = &t[span.target_start..span.target_end];
         let nw = align_pair(qsub, tsub, &s, Mode::Nw, SearchType::Score).unwrap();
         assert_eq!(nw.score, span.score, "span not self-consistent");
+    }
+}
+
+#[test]
+fn matches_independent_brute_force_oracle() {
+    // Exhaustive tiny asymmetric cases vs a path-enumeration brute force that charges query-gaps
+    // (deletions) and target-gaps (insertions) from separate counters. This oracle is structurally
+    // unlike the library's Gotoh DP, so it catches a bug the differential (which shares the DP)
+    // cannot. Adopted from PR #3's generalized brute force.
+    // (al, matrix, open_del, ext_del, open_ins, ext_ins, max_len)
+    type Case = (usize, Vec<i32>, i32, i32, i32, i32, usize);
+    let schemes: &[Case] = &[
+        (2, vec![1, -2, -2, 1], 5, 1, 2, 1, 5),
+        (2, vec![2, -1, -3, 2], 4, 2, 6, 1, 5), // non-symmetric matrix + distinct pairs
+        (3, vec![2, -1, -3, 0, 2, -2, -4, 1, 2], 5, 1, 3, 2, 3),
+    ];
+    for (al, matrix, od, ed, oi, ei, max_len) in schemes {
+        let (al, od, ed, oi, ei) = (*al, *od, *ed, *oi, *ei);
+        let s = Scoring::new_asymmetric(al, matrix.clone(), od, ed, oi, ei).unwrap();
+        let seqs = common::all_sequences(al as u8, *max_len);
+        for q in &seqs {
+            for t in &seqs {
+                for mode in common::ALL_MODES {
+                    let got = align_pair(q, t, &s, mode, SearchType::Score).unwrap().score;
+                    let want = common::brute_asym(mode, q, t, matrix, al, od, ed, oi, ei);
+                    assert_eq!(got, want, "{mode} q={q:?} t={t:?} al={al}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn transposition_invariant() {
+    // Swapping query<->target, transposing the substitution matrix, AND exchanging the deletion and
+    // insertion pairs must yield the identical score — with HW<->SHW swapped (NW/SW/OV self-
+    // transpose). A direction mix-up in *any* kernel breaks this, and no symmetric scheme can
+    // expose it. This is oracle-free: it checks the machinery against its own transpose. (Adopted
+    // from the property in the independent PR #3.) Exercises the striped (`align_pair`) and
+    // traceback (`align`) paths; the inter DB kernels are cross-checked in the test below.
+    fn transpose(al: usize, m: &[i32]) -> Vec<i32> {
+        let mut out = vec![0; al * al];
+        for q in 0..al {
+            for t in 0..al {
+                out[t * al + q] = m[q * al + t];
+            }
+        }
+        out
+    }
+    let al = 3;
+    // Deliberately non-symmetric substitution matrix, and distinct del/ins pairs.
+    let matrix = vec![2, -1, -3, 0, 2, -2, -4, 1, 2];
+    let (od, ed, oi, ei) = (5, 1, 2, 1);
+    let fwd = Scoring::new_asymmetric(al, matrix.clone(), od, ed, oi, ei).unwrap();
+    // Reverse orientation: transpose the matrix and exchange the two gap pairs.
+    let rev = Scoring::new_asymmetric(al, transpose(al, &matrix), oi, ei, od, ed).unwrap();
+
+    let pairs = [
+        (vec![0u8, 1, 2, 1, 0], vec![2u8, 1, 0, 2]),
+        (vec![1u8, 1, 2], vec![0u8, 2, 1, 1, 0, 2]),
+        (vec![2u8, 0, 1, 2, 2, 1, 0], vec![1u8, 2, 0, 1]),
+        (vec![], vec![0u8, 1, 2]),
+        (vec![0u8, 1], vec![]),
+    ];
+    let tmode = |m: Mode| match m {
+        Mode::Hw => Mode::Shw,
+        Mode::Shw => Mode::Hw,
+        other => other,
+    };
+    for (q, t) in &pairs {
+        for mode in [Mode::Sw, Mode::Nw, Mode::Hw, Mode::Ov, Mode::Shw] {
+            let fwd_pair = align_pair(q, t, &fwd, mode, SearchType::Score).unwrap().score;
+            let rev_pair = align_pair(t, q, &rev, tmode(mode), SearchType::Score)
+                .unwrap()
+                .score;
+            assert_eq!(fwd_pair, rev_pair, "align_pair transpose: {mode} q={q:?} t={t:?}");
+
+            let fwd_tb = align(q, t, &fwd, mode, usize::MAX).unwrap().score;
+            let rev_tb = align(t, q, &rev, tmode(mode), usize::MAX).unwrap().score;
+            assert_eq!(fwd_tb, rev_tb, "align transpose: {mode} q={q:?} t={t:?}");
+        }
     }
 }
 
